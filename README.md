@@ -148,3 +148,7 @@ Solr makes the only unique field, `id`, so a natural key is kept unique by a loc
 ## Image
 
 `make image` builds from a clean export of `HEAD` (`git archive`), never the working tree; `make push` pushes and inspects the manifest. Bump `VERSION` in the `Makefile` for every push; a pushed tag is never overwritten.
+
+## The core1 and run1 hosts
+
+Datalayer's planes are now served at `core1.datalayer.run` (core: IAM) and `run1.datalayer.run` (runtimes and AI); `prod1` and `r1` are no longer served. The bot keeps its own host, `whatsapp.datalayer.run`, so its endpoint is unchanged. The app's settings in the Meta app dashboard that still name `prod1` or `r1` (an OAuth redirect, a link) are to be taken over later.
