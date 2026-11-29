@@ -83,7 +83,7 @@ describe("the owner check", () => {
       { host: { kind: "slack", state: "active", uid: "host-1" } },
       { host: { kind: "whatsapp", state: "revoked", uid: "host-1" } },
     ];
-    const check = ownerCheckOf("https://prod1.datalayer.run/", (async (
+    const check = ownerCheckOf("https://core1.datalayer.run/", (async (
       url: string,
       init: RequestInit,
     ) => {
@@ -102,7 +102,7 @@ describe("the owner check", () => {
     expect(await check(OWNER_TOKEN, "host-1")).toBe(false);
     expect(asked[0]).toEqual({
       authorization: `Bearer ${OWNER_TOKEN}`,
-      url: "https://prod1.datalayer.run/api/ai-agents/v1/apps/hosts/host-1",
+      url: "https://core1.datalayer.run/api/ai-agents/v1/apps/hosts/host-1",
     });
   });
 });
