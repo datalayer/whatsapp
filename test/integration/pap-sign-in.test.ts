@@ -21,7 +21,7 @@ import { harness, type Harness } from "../support/worker.js";
 const chat = { phoneNumberId: PHONE_NUMBER_ID, userId: ALICE };
 const GROUP = "Y2FwaV9ncm91cDoxNzA1NTU1MDEzOToxMjAzNjM0MDQ2OTQyMzM4MjAZD";
 const START =
-  "https://datalayer.ai/api/iam/v1/pap/start?ticket=one-use-ticket-0123456789";
+  "https://datalayer.ai/api/iam/v1/poppy/start?ticket=one-use-ticket-0123456789";
 
 const direct: SemanticEvent = {
   kind: "sign-in",

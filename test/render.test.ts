@@ -255,7 +255,7 @@ describe("a PAP sign-in", () => {
       expires_at: "2026-10-22T12:10:00Z",
       host: "datalayer.ai",
       mode: "direct",
-      open: "https://datalayer.ai/api/iam/v1/pap/start?ticket=one-use",
+      open: "https://datalayer.ai/api/iam/v1/poppy/start?ticket=one-use",
       status: "waiting_for_the_person",
     });
     expect(messages).toEqual([
@@ -263,7 +263,7 @@ describe("a PAP sign-in", () => {
         body: "Sign in to manzanita.example. Open the company's page through Datalayer and sign in there; write here again once you are back. Until 12:10 UTC.",
         label: "Sign in to manzanit…",
         type: "cta",
-        url: "https://datalayer.ai/api/iam/v1/pap/start?ticket=one-use",
+        url: "https://datalayer.ai/api/iam/v1/poppy/start?ticket=one-use",
       },
     ]);
     for (const one of messages ?? []) checkLimits(one);
