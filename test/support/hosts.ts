@@ -49,13 +49,14 @@ export class FakeHosts
   codes = 0;
   self_: HostSelf = {
     accountUid: "account-1",
+    // Help Desk answers in any group of the number.
+    anywhere: "dep-desk",
     channels: [],
     defaultDeployment: "dep-desk",
     deployments: [
-      { appName: "Help Desk", kept: false, uid: "dep-desk" },
-      { appName: "Billing", kept: false, uid: "dep-billing" },
+      { agentspecName: "Help Desk", alwaysOn: true, uid: "dep-desk" },
+      { agentspecName: "Billing", alwaysOn: true, uid: "dep-billing" },
     ],
-    directOnly: [],
     paused: false,
     uid: "host-1",
   };

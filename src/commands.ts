@@ -1,10 +1,12 @@
 import {
   HostRefusedError,
+  usableAllowances,
   type DatalayerHostClient,
   type HostSelf,
   type Logger,
 } from "@datalayer/agent-runtimes/lib/portable/hosts";
 
+import { allowancesOf } from "./applications.js";
 import type { ChatKey, WhatsAppStore } from "./store.js";
 import type { WindowKeeper } from "./window.js";
 
@@ -156,7 +158,9 @@ const installationOf = (context: CommandContext): string =>
   `${context.chat.wabaId}:${context.chat.phoneNumberId}`;
 
 const nameOf = (self: HostSelf, uid: string | undefined): string | undefined =>
-  uid ? self.deployments.find((one) => one.uid === uid)?.appName : undefined;
+  uid
+    ? self.deployments.find((one) => one.uid === uid)?.agentspecName || uid
+    : undefined;
 
 /** The deployment this chat talks to: the person's choice, else the number's default. */
 async function currentOf(
@@ -223,26 +227,26 @@ export async function runWord(
       if (context.standing !== "linked") return [text(SAY.linkFirst)];
       const self = await hosts.self(context.hostKey);
       const current = await currentOf(context, dependencies, self);
-      if (self.deployments.length === 0) return [text(SAY.noApplication)];
-      if (self.deployments.length === 1)
-        return [
-          text(`Only ${self.deployments[0]?.appName} answers on this number.`),
-        ];
-      if (self.deployments.length > LIST_ROWS)
+      // The applications that answer now (always on): in a 1:1 chat any of them.
+      const usable = usableAllowances(allowancesOf(self));
+      if (usable.length === 0) return [text(SAY.noApplication)];
+      if (usable.length === 1)
+        return [text(`Only ${usable[0]?.name} answers on this number.`)];
+      if (usable.length > LIST_ROWS)
         throw new Error(
-          `The number allows ${self.deployments.length} applications; a WhatsApp list shows ${LIST_ROWS}.`,
+          `The number allows ${usable.length} applications; a WhatsApp list shows ${LIST_ROWS}.`,
         );
       return [
         {
           kind: "list",
           label: "Applications",
-          rows: self.deployments.map((one) => ({
-            id: `${APP_CHOICE}${one.uid}`,
+          rows: usable.map((one) => ({
+            id: `${APP_CHOICE}${one.applicationId}`,
             title:
-              one.appName.length > ROW_TITLE
-                ? `${one.appName.slice(0, ROW_TITLE - 1)}…`
-                : one.appName,
-            ...(one.uid === current ? { description: "Now" } : {}),
+              one.name.length > ROW_TITLE
+                ? `${one.name.slice(0, ROW_TITLE - 1)}…`
+                : one.name,
+            ...(one.applicationId === current ? { description: "Now" } : {}),
           })),
           text: "Choose the application this chat talks to. Choosing another starts a new conversation.",
         },
@@ -335,15 +339,17 @@ export async function chooseApplication(
   if (context.standing === "visitor") return [text(SAY.visitorsTalkToDefault)];
   if (context.standing !== "linked") return [text(SAY.linkFirst)];
   const self = await dependencies.hosts.self(context.hostKey);
-  const chosen = self.deployments.find((one) => one.uid === deploymentUid);
+  const chosen = usableAllowances(allowancesOf(self)).find(
+    (one) => one.applicationId === deploymentUid,
+  );
   if (!chosen) return [text(SAY.notAllowed)];
-  if ((await currentOf(context, dependencies, self)) === chosen.uid)
-    return [text(`This chat already talks to ${chosen.appName}.`)];
+  if ((await currentOf(context, dependencies, self)) === chosen.applicationId)
+    return [text(`This chat already talks to ${chosen.name}.`)];
   if (context.turn) return [text(SAY.stopBeforeSwitch)];
-  await dependencies.store.startOver(context.chat, chosen.uid);
+  await dependencies.store.startOver(context.chat, chosen.applicationId);
   return [
     text(
-      `This chat now talks to ${chosen.appName}: a new conversation starts with your next message.`,
+      `This chat now talks to ${chosen.name}: a new conversation starts with your next message.`,
     ),
   ];
 }

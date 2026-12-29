@@ -34,7 +34,7 @@ import { BodyTooLargeError, rawBodyOf } from "./verify.js";
  * Every call comes from Datalayer's web origin only (CORS) and names the
  * installation by its uid at Datalayer (`host_uid`). The caller is the
  * person signed in to datalayer.ai: their Datalayer token, sent as a bearer,
- * is shown to ai-agents (`GET /apps/hosts/<host_uid>`), which answers the
+ * is shown to ai-agents (`GET /agents/hosts/<host_uid>`), which answers the
  * installation only to its owner; it is never kept nor logged. The business
  * token stays in the service: the card sees statuses, subjects, ids and
  * invite links, nothing else.
@@ -189,7 +189,7 @@ export type OwnerCheck = (bearer: string, hostUid: string) => Promise<boolean>;
 
 /**
  * The installation's owner, as ai-agents knows them: `GET
- * /api/ai-agents/v1/apps/hosts/<uid>` with the person's own token answers
+ * /api/ai-agents/v1/agents/hosts/<uid>` with the person's own token answers
  * the installation only to its owner (404 to anyone else), and it must be
  * this service's kind.
  */
@@ -199,7 +199,7 @@ export function ownerCheckOf(
 ): OwnerCheck {
   return async (bearer, uid) => {
     const response = await fetchImplementation(
-      `${apiUrl.replace(/\/+$/, "")}/api/ai-agents/v1/apps/hosts/${encodeURIComponent(uid)}`,
+      `${apiUrl.replace(/\/+$/, "")}/api/ai-agents/v1/agents/hosts/${encodeURIComponent(uid)}`,
       { headers: { authorization: `Bearer ${bearer}` } },
     );
     if (!response.ok) return false;

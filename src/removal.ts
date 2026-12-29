@@ -22,7 +22,7 @@ import {
  * address), or when Meta refuses the business token (code 190) on use. Each
  * path marks the installation removed once — the business token, the PIN,
  * the app's secret and webhook address destroyed at once — revokes it at
- * Datalayer (`DELETE /apps/hosts/self`), takes the installation's app off
+ * Datalayer (`DELETE /agents/hosts/self`), takes the installation's app off
  * the business account's webhooks when no other number of the account is
  * kept through the same app, and the purge deletes every row of the number
  * 24 hours later. Late work

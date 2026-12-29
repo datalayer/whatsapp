@@ -102,7 +102,7 @@ describe("the owner check", () => {
     expect(await check(OWNER_TOKEN, "host-1")).toBe(false);
     expect(asked[0]).toEqual({
       authorization: `Bearer ${OWNER_TOKEN}`,
-      url: "https://core1.datalayer.run/api/ai-agents/v1/apps/hosts/host-1",
+      url: "https://core1.datalayer.run/api/ai-agents/v1/agents/hosts/host-1",
     });
   });
 });

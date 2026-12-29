@@ -19,14 +19,14 @@ WhatsApp user ──► Meta Cloud API (decrypts) ──(webhook signed by the a
                                      Solr collection whatsapp (jobs, claims, chats, holds, encrypted tokens)
                                                      │
                                                      ▼
-              worker ──(host key + BSUID)──► ai-agents /apps/hosts/self/token ──► 15-minute host token
+              worker ──(host key + BSUID)──► ai-agents /agents/hosts/self/token ──► 15-minute host token
                  │                                                                     │
                  │◄──────────── AG-UI stream (session API, HTTPS, Datalayer's origin) ◄┘
                  │
                  └──(business token)──► Graph API /<phone_number_id>/messages: answers, cards, templates
 
 ai-agents ──(signed delivery, HMAC)──► /datalayer/deliveries/{host} ──► queue ──► worker ──► the window keeper ──► Graph API
-Developer ──(Ship card: one-use bind code + the application's own app's id, secret, system user token)──► /whatsapp/install ──► debug_token with the app's own token ──► POST /apps/hosts/bind
+Developer ──(Ship card: one-use bind code + the application's own app's id, secret, system user token)──► /whatsapp/install ──► debug_token with the app's own token ──► POST /agents/hosts/bind
 ```
 
 Datalayer has no Meta app for WhatsApp: each application's developer brings

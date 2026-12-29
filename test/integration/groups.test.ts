@@ -304,7 +304,7 @@ describe.each(storeCases("groups"))("groups on $name", ({ store }) => {
     expect(h.agent.started).toHaveLength(1);
   });
 
-  it("says nothing when the group is off, the application kept to direct chats, or the number paused", async () => {
+  it("says once a day why nobody answers in a group turned off or shipped no agent, and nothing while the number is paused", async () => {
     const h = harness(store());
     await ready(h);
     h.hosts.self_ = {
@@ -312,15 +312,16 @@ describe.each(storeCases("groups"))("groups on $name", ({ store }) => {
       channels: [{ deployment: "", id: GROUP, state: "deny" }],
     };
     await h.worker.handle(inGroup(h, "Help Desk, hello"));
-    h.hosts.self_ = {
-      ...h.hosts.self_,
-      channels: [],
-      directOnly: ["dep-desk"],
-    };
+    await h.worker.handle(inGroup(h, "Help Desk, again"));
+    h.hosts.self_ = { ...h.hosts.self_, anywhere: "", channels: [] };
     await h.worker.handle(inGroup(h, "Help Desk, hello"));
-    h.hosts.self_ = { ...h.hosts.self_, directOnly: [], paused: true };
+    h.hosts.self_ = { ...h.hosts.self_, anywhere: "dep-desk", paused: true };
     await h.worker.handle(inGroup(h, "Help Desk, hello"));
-    expect(h.meta.sentTo("group")).toEqual([]);
+    // Said once (a day): the group turned off; the one claim covers the day.
+    expect(h.meta.sentTo("group").length).toBe(1);
+    expect(JSON.stringify(h.meta.sentTo("group"))).toContain(
+      "turned off by its Datalayer owner",
+    );
     expect(h.agent.started).toEqual([]);
     // On again: answered.
     h.hosts.self_ = {
@@ -330,6 +331,17 @@ describe.each(storeCases("groups"))("groups on $name", ({ store }) => {
     };
     await h.worker.handle(inGroup(h, "Help Desk, hello"));
     expect(h.agent.started).toHaveLength(1);
+  });
+
+  it("names the group's id when no agent was shipped to it", async () => {
+    const h = harness(store());
+    await ready(h);
+    h.hosts.self_ = { ...h.hosts.self_, anywhere: "" };
+    await h.worker.handle(inGroup(h, "Help Desk, hello"));
+    expect(JSON.stringify(h.meta.sentTo("group"))).toContain(
+      `No agent was shipped to this group yet. The agent's owner ships one here from Datalayer with this group's id, ${GROUP}`,
+    );
+    expect(h.agent.started).toEqual([]);
   });
 
   it("answers as the group's own application when its rule names one", async () => {

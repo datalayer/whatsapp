@@ -9,6 +9,7 @@ import {
   type SecretCipher,
 } from "@datalayer/agent-runtimes/lib/portable/hosts";
 
+import { applicationName } from "./applications.js";
 import type { Approvals } from "./approvals.js";
 import { GROUP_WORDS, type GroupConversations } from "./groups.js";
 import type { AsPerson, Person } from "./as-person.js";
@@ -181,10 +182,9 @@ export class DeliveryHandler {
 
   /** The application's name, as the installation allows it. */
   async appName(person: Person): Promise<string> {
-    const self = await this.deps.hosts.self(person.hostKey);
-    return (
-      self.deployments.find((one) => one.uid === person.deploymentUid)
-        ?.appName ?? "The application"
+    return applicationName(
+      await this.deps.hosts.self(person.hostKey),
+      person.deploymentUid,
     );
   }
 

@@ -10,7 +10,6 @@ import {
   type ApplicationRefusal,
   type Clock,
   type DatalayerHostClient,
-  type HostSelf,
   type Logger,
   type QuotaLimits,
   type QuotaStore,
@@ -18,6 +17,7 @@ import {
 } from "@datalayer/agent-runtimes/lib/portable/hosts";
 import { createHash, randomBytes } from "node:crypto";
 
+import { allowancesOf, applicationName } from "./applications.js";
 import { Approvals } from "./approvals.js";
 import type { AsPerson, Person } from "./as-person.js";
 import {
@@ -148,7 +148,7 @@ export function outgoingOf(reply: Reply): Outgoing {
 
 const REFUSALS: Readonly<Record<ApplicationRefusal, string>> = {
   "channel-denied": WORDS.notAllowed,
-  "direct-only": WORDS.notAllowed,
+  "not-shipped-here": WORDS.notAllowed,
   "no-application": WORDS.noApplication,
   "not-allowed": WORDS.notAllowed,
 };
@@ -378,9 +378,7 @@ export class Worker {
         press.approvalId,
       );
       const self = await this.deps.hosts.self(hostKey);
-      const appName =
-        self.deployments.find((one) => one.uid === card?.deploymentUid)
-          ?.appName ?? "The application";
+      const appName = applicationName(self, card?.deploymentUid);
       return say(
         await this.approvals.press(
           installation,
@@ -605,13 +603,10 @@ export class Worker {
       return;
     }
     const kept = (await store.chat(chat)) as Chat;
+    // A 1:1 chat is direct: the chat's own, its choice, the number's default.
     const resolution = await resolveApplication({
-      allowances: self.deployments.map((one) => ({
-        applicationId: one.uid,
-        channelPolicy: "channels" as const,
-        enabled: true,
-        name: one.appName || one.uid,
-      })),
+      allowances: allowancesOf(self),
+      anywhere: async () => undefined,
       channel: async () => undefined,
       defaultApplication: async () => self.defaultDeployment,
       next: async () => kept.applicationId,
@@ -621,7 +616,7 @@ export class Worker {
       visibility: "direct",
     });
     if (!resolution.ok) return say([text(REFUSALS[resolution.refusal])]);
-    const appName = nameOf(self, resolution.applicationId);
+    const appName = applicationName(self, resolution.applicationId);
     if (await store.markDisclosed(chat))
       await say([
         text(
@@ -883,12 +878,4 @@ export class Worker {
       },
     );
   }
-}
-
-/** A deployment's application name, as the installation allows it. */
-function nameOf(self: HostSelf, uid: string): string {
-  return (
-    self.deployments.find((one) => one.uid === uid)?.appName ||
-    "The application"
-  );
 }

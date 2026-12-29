@@ -161,7 +161,7 @@ describe.each(storeCases("commands"))("the words on $name", ({ store }) => {
     const { hosts, run } = await setup("linked");
     hosts.self_ = {
       ...hosts.self_,
-      deployments: [{ appName: "Help Desk", kept: false, uid: "dep-desk" }],
+      deployments: [{ agentspecName: "Help Desk", alwaysOn: true, uid: "dep-desk" }],
     };
     expect(textOf(await run("app"))).toBe(
       "Only Help Desk answers on this number.",
@@ -171,8 +171,8 @@ describe.each(storeCases("commands"))("the words on $name", ({ store }) => {
     hosts.self_ = {
       ...hosts.self_,
       deployments: [
-        { appName: "A".repeat(40), kept: false, uid: "dep-a" },
-        { appName: "B", kept: false, uid: "dep-b" },
+        { agentspecName: "A".repeat(40), alwaysOn: true, uid: "dep-a" },
+        { agentspecName: "B", alwaysOn: true, uid: "dep-b" },
       ],
     };
     const [list] = await run("app");
@@ -186,8 +186,8 @@ describe.each(storeCases("commands"))("the words on $name", ({ store }) => {
     hosts.self_ = {
       ...hosts.self_,
       deployments: Array.from({ length: 11 }, (_, n) => ({
-        appName: `App ${n}`,
-        kept: false,
+        agentspecName: `App ${n}`,
+        alwaysOn: true,
         uid: `dep-${n}`,
       })),
     };

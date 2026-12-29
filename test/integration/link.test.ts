@@ -69,13 +69,13 @@ async function aiAgents(): Promise<{
       if (hostKey !== HOST_KEY) return answer(401, { detail: "unknown host" });
       if (state.refuse)
         return answer(state.refuse.status, { detail: state.refuse.detail });
-      const prefix = "/api/ai-agents/v1/apps/hosts/self";
+      const prefix = "/api/ai-agents/v1/agents/hosts/self";
       if (request.method === "POST" && path === `${prefix}/link-codes`) {
         codes += 1;
         // The contract's keys (contracts.json `link_code`).
         return answer(200, {
           code: `dlhc_one-use-${codes}`,
-          confirm: "POST /api/ai-agents/v1/apps/hosts/links",
+          confirm: "POST /api/ai-agents/v1/agents/hosts/links",
           expires_in: 600,
           success: true,
         });
@@ -167,7 +167,7 @@ describe("link and unlink against ai-agents' routes", () => {
         }),
         hostKey: HOST_KEY,
         method: "POST",
-        path: "/api/ai-agents/v1/apps/hosts/self/link-codes",
+        path: "/api/ai-agents/v1/agents/hosts/self/link-codes",
       },
     ]);
     expect(JSON.stringify(server.seen)).not.toContain(ALICE_PHONE);
@@ -202,7 +202,7 @@ describe("link and unlink against ai-agents' routes", () => {
     server.links.add(ALICE);
     expect(await run("unlink")).toEqual([{ kind: "text", text: SAY.unlinked }]);
     expect(server.seen.map(({ method, path }) => `${method} ${path}`)).toEqual([
-      `DELETE /api/ai-agents/v1/apps/hosts/self/links/${encodeURIComponent(ALICE)}`,
+      `DELETE /api/ai-agents/v1/agents/hosts/self/links/${encodeURIComponent(ALICE)}`,
     ]);
     expect(await run("unlink")).toEqual([
       { kind: "text", text: SAY.notLinkedHere },

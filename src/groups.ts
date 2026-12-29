@@ -2,11 +2,13 @@ import {
   HostRefusedError,
   resolveApplication,
   TurnState,
+  type ApplicationRefusal,
   type AskQuestion,
 } from "@datalayer/agent-runtimes/lib/portable/hosts";
 import type { PapSignInWaiting } from "@datalayer/agent-runtimes/lib/portable/signIn";
 import { createHash } from "node:crypto";
 
+import { allowancesOf, applicationName } from "./applications.js";
 import type { Person } from "./as-person.js";
 import type { WhatsAppTurnRequest } from "./domain.js";
 import type { Outgoing } from "./meta-port.js";
@@ -36,10 +38,12 @@ import type { Worker } from "./worker.js";
  *
  * In a group the application answers only when it is addressed: its name
  * or the business's written in the message, the number @-mentioned, or a
- * reply to one of the number's own messages. Then, as Datalayer's rules
- * say for a channel: nothing while the installation is paused, the group's
- * rule is off (the channel rule `deny`, set from the card) or the
- * application is kept to direct conversations (`direct_only`). The person
+ * reply to one of the number's own messages. A group is the number's
+ * channel (its rule's id is the group's id); a 1:1 chat is direct. Then, as
+ * Datalayer's rules say for a channel: nothing while the installation is
+ * paused; the agent bound to the group answers, else the number's
+ * any-group agent; a group turned off (`deny`) or shipped no agent says so
+ * once a day, naming the group's id its owner ships an agent to. The person
  * who asks must have linked their Datalayer account (visitors wait on
  * WA-03 and WA-10); told so in the group once a day. One session per group
  * (the runtime's, kept on the group's chat for its generation), each
@@ -68,6 +72,17 @@ export const GROUP_WORDS = {
     `${who}a sign-in waits for you in your own chat with ${business}.`,
   refused:
     "Datalayer did not let this group use the application. Ask the business.",
+  /** Why nobody answers in this group, in the words Slack and Discord use. */
+  notAnswered: (
+    refusal: ApplicationRefusal,
+    groupId: string,
+    business: string,
+  ): string =>
+    refusal === "channel-denied"
+      ? `This group is turned off by its Datalayer owner. Ask in your own chat with ${business} instead.`
+      : refusal === "not-shipped-here"
+        ? `No agent was shipped to this group yet. The agent's owner ships one here from Datalayer with this group's id, ${groupId}; meanwhile ask in your own chat with ${business}.`
+        : `The agent shipped to this group is not answering now. Ask its owner, or ask in your own chat with ${business}.`,
 } as const;
 
 /** A person's name as a pointer's start: `Alice, `, or nothing. */
@@ -125,19 +140,13 @@ export class GroupConversations {
     if (job.system || job.reaction || job.type === "reaction") return;
     const text = job.text ?? job.media?.caption ?? "";
     const self = await this.deps.hosts.self(hostKey);
-    const appName = (uid: string | undefined) =>
-      self.deployments.find((one) => one.uid === uid)?.appName ||
-      "The application";
     const rule = self.channels.find((one) => one.id === job.groupId);
+    // A group is the number's channel: the application bound to it, else
+    // the number's any-group application; nobody in a group turned off or
+    // shipped none (agent-runtimes' portable hosts, as Slack and Discord).
     const resolution = await resolveApplication({
-      allowances: self.deployments.map((one) => ({
-        applicationId: one.uid,
-        channelPolicy: self.directOnly.includes(one.uid)
-          ? ("direct-only" as const)
-          : ("channels" as const),
-        enabled: true,
-        name: one.appName || one.uid,
-      })),
+      allowances: allowancesOf(self),
+      anywhere: async () => self.anywhere || undefined,
       channel: async () =>
         rule
           ? {
@@ -149,9 +158,10 @@ export class GroupConversations {
       next: async () => undefined,
       visibility: "channel",
     });
-    const name = resolution.ok
-      ? appName(resolution.applicationId)
-      : appName(self.defaultDeployment);
+    const name = applicationName(
+      self,
+      resolution.ok ? resolution.applicationId : self.defaultDeployment,
+    );
     const ours = job.replyTo
       ? (await store.status(job.replyTo))?.phoneNumberId === job.phoneNumberId
       : false;
@@ -161,17 +171,9 @@ export class GroupConversations {
       names(text, name) ||
       names(text, installation.businessName);
     if (!addressed) return;
-    // Paused, the group off, the application kept to direct conversations:
-    // the application says nothing in the group.
-    if (installation.state === "paused" || self.paused || !resolution.ok) {
-      logger.info("group.not_answered", {
-        reason:
-          installation.state === "paused" || self.paused
-            ? "paused"
-            : resolution.ok
-              ? "allowed"
-              : resolution.refusal,
-      });
+    // Paused: nothing is said in the group.
+    if (installation.state === "paused" || self.paused) {
+      logger.info("group.not_answered", { reason: "paused" });
       return;
     }
     const sayHere = (messages: readonly Outgoing[], spacing = 0) =>
@@ -181,6 +183,28 @@ export class GroupConversations {
         messages,
         spacing,
       );
+    // The group off, no agent shipped to it, or the one shipped not always
+    // on: said in the group, once a day, so its owner can repair it.
+    if (!resolution.ok) {
+      logger.info("group.not_answered", { reason: resolution.refusal });
+      const day = new Date(clock.now()).toISOString().slice(0, 10);
+      if (
+        await store.claimEvent(
+          `said:group-refused:${job.phoneNumberId}:${wamidHash(job.groupId).slice(0, 24)}:${day}`,
+        )
+      )
+        await sayHere([
+          {
+            text: GROUP_WORDS.notAnswered(
+              resolution.refusal,
+              job.groupId,
+              installation.businessName,
+            ),
+            type: "text",
+          },
+        ]);
+      return;
+    }
     const link = await this.deps.hosts.linkState(hostKey, job.userId);
     if (!link.linked) {
       const day = new Date(clock.now()).toISOString().slice(0, 10);

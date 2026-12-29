@@ -29,7 +29,10 @@
 # 0.1.14: v0.2.0 — the store, the queue, quotas and dead letters in the cluster's Solr collection `whatsapp`
 #        (src/solr/), PostgreSQL gone: no migrations, DATALAYER_SOLR_* in place of DATABASE_URL; a session
 #        uid is the runtime's ULID (8e446b9); agent-runtimes 1.6.41.
-VERSION ?= 0.1.14
+# 0.1.15: any agent shipped to one group or to any group (agent-runtimes 1.14.20's portable hosts:
+#        resolveApplication, the any-channel deployment, not-shipped-here; a group is the number's channel,
+#        a 1:1 chat direct); a group nobody answers says why once a day; hosts at /agents/hosts.
+VERSION ?= 0.1.15
 REGISTRY ?= $(DATALAYER_DOCKER_REGISTRY)
 EXPORT := $(HOME)/.cache/whatsapp-export-$(shell git rev-parse --short HEAD)
 
