@@ -145,6 +145,8 @@ export const INSTALL_WORDS = {
     "That WhatsApp business account id is not one the access token reaches: check it in WhatsApp Manager, or assign the account to the system user and generate a new token.",
   notTheNumber:
     "That phone number id is not one of the WhatsApp business accounts the access token reaches.",
+  noName:
+    "That number has no display name at Meta yet: nothing was kept. Give it one in WhatsApp Manager, then connect it again.",
   whichNumber:
     "The access token reaches several numbers, or none: enter the phone number id of the one to connect.",
 } as const;
@@ -325,6 +327,9 @@ export async function install(
         : INSTALL_WORDS.whichNumber,
       ok: false,
     };
+  // The number's name is how its sentences name it: none, nothing to say.
+  if (!found.number.verifiedName)
+    return { error: INSTALL_WORDS.noName, ok: false };
   return connect(dependencies, {
     app: {
       appId: request.app_id,
@@ -366,7 +371,7 @@ async function connect(
   const { port, store, cipher, hosts, logger } = dependencies;
   const { token, wabaId, app } = connection;
   const phoneNumberId = connection.number.id;
-  const name = connection.number.verifiedName || "The business";
+  const name = connection.number.verifiedName;
   let pin: string | undefined;
   const templates: Array<[string, TemplateState]> = [];
   try {

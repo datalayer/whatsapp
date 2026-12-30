@@ -7,7 +7,12 @@ import type {
 } from "@datalayer/agent-runtimes/lib/portable/hosts";
 
 import type { AsPerson, Person } from "./as-person.js";
-import { INTERACTIVE, type MetaPort, type Outgoing } from "./meta-port.js";
+import {
+  asSelf,
+  INTERACTIVE,
+  type MetaPort,
+  type Outgoing,
+} from "./meta-port.js";
 import {
   openButton,
   renderAnswer,
@@ -91,7 +96,11 @@ export class Speaker {
     );
   }
 
-  /** Send messages to a person in order, `spacingMs` apart; each counted as a service message. */
+  /**
+   * Send messages to a person in order, `spacingMs` apart; each counted as
+   * a service message. A sentence that names the number (`SELF`) says the
+   * installation's own name, from the record already in hand for its token.
+   */
   async say(
     installation: Installation,
     userId: string,
@@ -105,7 +114,7 @@ export class Speaker {
         token,
         installation.phoneNumberId,
         userId,
-        message,
+        asSelf(message, installation.businessName),
       );
       await this.deps.window.sent(installation.phoneNumberId, "service");
     }
@@ -130,7 +139,7 @@ export class Speaker {
         token,
         installation.phoneNumberId,
         groupId,
-        message,
+        asSelf(message, installation.businessName),
         "group",
       );
       await this.deps.window.sent(installation.phoneNumberId, "service");

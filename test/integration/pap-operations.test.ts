@@ -5,6 +5,7 @@ import {
 } from "@datalayer/agent-runtimes/lib/portable/hosts";
 import { describe, expect, it } from "vitest";
 
+import { SELF } from "../../src/meta-port.js";
 import {
   approvalPressId,
   WORDS,
@@ -110,7 +111,7 @@ const last = (h: Harness) => h.meta.sent().at(-1) as Card;
  * before it, the card stays *Review in Datalayer* and the cases deciding it
  * from the chat are skipped, said here, never passed.
  */
-const KIT_DECIDES_PAP = renderApproval(papPresentation()).complete;
+const KIT_DECIDES_PAP = renderApproval(papPresentation(), SELF).complete;
 
 describe.each(storeCases("pap_operations"))(
   "a PAP operation on $name",

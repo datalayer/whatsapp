@@ -510,6 +510,16 @@ describe.each(storeCases("install"))(
       ).toBe(200);
     });
 
+    it("refuses a number Meta gives no name: its sentences would have none to say", async () => {
+      const { kept, meta, post } = await setup();
+      meta.numbersOf = [{ id: PHONE_NUMBER_ID, verifiedName: "" }];
+      expect(await (await post(INSTALL_PATH, request())).json()).toEqual({
+        error: INSTALL_WORDS.noName,
+      });
+      expect(meta.calls.some((one) => one.method === "subscribe")).toBe(false);
+      expect(await kept.installations()).toEqual([]);
+    });
+
     it("connects a second number with the same app at the same address, each number's secrets its own", async () => {
       const { cipher, deliver, kept, meta, post, queue, verify } =
         await setup();

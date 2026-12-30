@@ -85,7 +85,7 @@ A number stops being answered when its owner disconnects it in Datalayer (its ke
 A linked person writes to the number; the worker:
 
 - reopens the 24-hour window and says first what it held for them;
-- checks their standing at Datalayer (their link), the application (the one they chose with `app`, else the number's default, allowed by the installation) and the quotas per person, number, organization and application, taken once per message;
+- checks their standing at Datalayer (their link), the application (the one they chose with `app`, else the number's default, allowed by the installation) and the quotas per person, number, organization and application, taken once per message (a spent one is said under the number's own name — the display name Meta verified, kept with the installation at connection; a number without one is not connected);
 - says the disclosure line once per chat;
 - marks the message read with the typing indicator, in one call; past the indicator's 25 seconds, ⏳ on the message; past 30 seconds, one _Still working on it_ with **Stop**, then at most one a minute;
 - runs the turn as the person (the chat's session for its generation, idempotent on the message, named by its id's hash: Meta's message ids may embed a phone number);

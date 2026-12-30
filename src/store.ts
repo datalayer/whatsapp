@@ -139,7 +139,11 @@ export type Installation = Readonly<{
   deliveryVersion?: number;
   /** The account the installation belongs to at Datalayer (its quota's organization). */
   organizationUid: string;
-  /** The business's name as Meta verified it: what the disclosure line says. */
+  /**
+   * The number's name as Meta verified it, which WhatsApp shows at the top
+   * of the chat: what the disclosure line says, and how the number's own
+   * sentences name it (`SELF`).
+   */
   businessName: string;
   /** How a person reaches someone at the business: a phone, a mail address, a page. */
   support: string;

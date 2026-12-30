@@ -13,7 +13,7 @@ import {
   type PapSignInWaiting,
 } from "@datalayer/agent-runtimes/lib/portable/signIn";
 
-import { LIMITS, type Outgoing } from "./meta-port.js";
+import { LIMITS, SELF, type Outgoing } from "./meta-port.js";
 
 /**
  * What the number says, in WhatsApp's own forms and within its limits.
@@ -402,7 +402,7 @@ export const isPapConfirm = (toolName: string): boolean =>
 export function shownFields(
   presentation: ApprovalPresentation,
 ): Array<{ label: string; value: string }> {
-  const typed = renderApproval(presentation);
+  const typed = renderApproval(presentation, SELF);
   if (typed.fields.length > 0) return [...typed.fields];
   if (presentation.fields.length > 0)
     return presentation.fields.map(({ label, value }) => ({ label, value }));
@@ -487,7 +487,7 @@ export function approvalCard(
   const footer = ageOf(presentation, input.now);
   const decidable =
     hostMayDecide(presentation) &&
-    renderApproval(presentation).complete &&
+    renderApproval(presentation, SELF).complete &&
     body.length <= LIMITS.interactiveBody;
   if (decidable)
     return Promise.resolve({

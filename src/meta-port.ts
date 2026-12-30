@@ -59,6 +59,24 @@ export type Outgoing =
     }>
   | Readonly<{ type: "reaction"; messageId: string; emoji: string }>;
 
+/**
+ * How a sentence names the number it is said by. Every number is one a
+ * person brought, under its own name: the speaker puts the installation's
+ * name here ({@link asSelf}), the one WhatsApp shows at the top of the chat.
+ * A private-use character, which no keyboard writes.
+ */
+export const SELF = "\u{E000}";
+
+/** What is said, each {@link SELF} in it the name of the number that says it. */
+export function asSelf<T extends Outgoing>(said: T, name: string): T {
+  const json = JSON.stringify(said);
+  if (!json.includes(SELF)) return said;
+  if (!name)
+    throw new Error("An installation without a name cannot name itself.");
+  const named = JSON.stringify(name).slice(1, -1);
+  return JSON.parse(json.replaceAll(SELF, () => named)) as T;
+}
+
 /** WhatsApp's limits on what the service sends. */
 export const LIMITS = {
   text: 4096,

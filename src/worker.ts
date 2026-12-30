@@ -38,7 +38,7 @@ import {
   type WhatsAppTurn,
   type WhatsAppTurnRequest,
 } from "./domain.js";
-import { MetaError, type MetaPort, type Outgoing } from "./meta-port.js";
+import { MetaError, SELF, type MetaPort, type Outgoing } from "./meta-port.js";
 import type { Metrics } from "./observability.js";
 import {
   accountUpdated,
@@ -711,6 +711,7 @@ export class Worker {
         scope: taken.entry.scope,
       },
       "this number",
+      SELF,
     );
   }
 
