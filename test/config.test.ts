@@ -8,25 +8,33 @@ describe("the settings", () => {
     const config = readConfig(ENVIRONMENT);
     expect(config.DATALAYER_WHATSAPP_ROLE).toBe("all");
     expect(config.PORT).toBe(3000);
-    expect(SETTINGS).toContain("DATALAYER_WHATSAPP_VERIFY_SECRET");
-    // Datalayer has no Meta app: no setting names one.
-    for (const gone of [
-      "DATALAYER_WHATSAPP_APP_ID",
-      "DATALAYER_WHATSAPP_APP_SECRET",
-      "DATALAYER_WHATSAPP_VERIFY_TOKEN",
-    ])
-      expect(SETTINGS).not.toContain(gone);
+    // Datalayer has no Meta app, number or token: every app is brought for
+    // an agent, and no setting names one, nor anything a verify token is
+    // derived from.
+    expect(
+      SETTINGS.filter((name) =>
+        /_APP_ID|_APP_SECRET|VERIFY|TOKEN|PHONE|NUMBER/.test(name),
+      ),
+    ).toEqual([]);
+    expect(
+      SETTINGS.filter((name) => name.startsWith("DATALAYER_WHATSAPP_")).sort(),
+    ).toEqual([
+      "DATALAYER_WHATSAPP_APP_URL",
+      "DATALAYER_WHATSAPP_GRAPH_URL",
+      "DATALAYER_WHATSAPP_ROLE",
+      "DATALAYER_WHATSAPP_SECRET_KEY",
+      "DATALAYER_WHATSAPP_SECRET_KEY_VERSION",
+      "DATALAYER_WHATSAPP_SOLR_COLLECTION",
+      "DATALAYER_WHATSAPP_WORKERS",
+    ]);
   });
 
-  it("refuses by name a missing secret and a short verify secret", () => {
+  it("refuses by name a missing secret", () => {
     const missing: Record<string, string | undefined> = { ...ENVIRONMENT };
     delete missing.DATALAYER_WHATSAPP_SECRET_KEY;
     expect(() => readConfig(missing)).toThrow(
       /DATALAYER_WHATSAPP_SECRET_KEY: missing/,
     );
-    expect(() =>
-      readConfig({ ...ENVIRONMENT, DATALAYER_WHATSAPP_VERIFY_SECRET: "short" }),
-    ).toThrow(/DATALAYER_WHATSAPP_VERIFY_SECRET: at least 32 characters/);
   });
 
   it("keeps production, and every role apart, on Solr", () => {

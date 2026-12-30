@@ -29,7 +29,7 @@ import { Worker } from "./worker.js";
 
 /**
  * Datalayer for WhatsApp: one process per role. Every role serves its
- * health; the ingress serves Meta's webhooks (each application's own Meta app at its installation's address), the install and Datalayer's
+ * health; the ingress serves Meta's webhooks (each brought Meta app at its own address), the install and Datalayer's
  * signed deliveries, persisting before it answers; the worker works the
  * durable queue: turns, words, approvals, deliveries, account events, the
  * outbox, removals and retention.
@@ -92,7 +92,6 @@ const routes: Routes =
           logger,
           queue,
           store,
-          verifySecret: config.DATALAYER_WHATSAPP_VERIFY_SECRET,
         }),
         ...installRoutes({
           appUrl: config.DATALAYER_WHATSAPP_APP_URL,
@@ -101,7 +100,6 @@ const routes: Routes =
           logger,
           port,
           store,
-          verifySecret: config.DATALAYER_WHATSAPP_VERIFY_SECRET,
           webUrl: config.DATALAYER_WEB_URL,
           window,
         }),

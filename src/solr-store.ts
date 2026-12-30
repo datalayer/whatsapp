@@ -44,7 +44,7 @@ import {
  * Every keyed write runs under its key's lock (`SolrRecords`): a counter, a
  * claim taken once, a turn taken only when free, a status that never steps
  * back are read and written under it. What Postgres' unique columns refused
- * (an installation's host and webhook key, a group's Meta id) is checked
+ * (an installation's host, a group's Meta id) is checked
  * under a lock on that value too. The queue's jobs and claims and the quota
  * counts are the shared Solr layer's, in the same collection: `forget`,
  * `retain` and `purgeInstallation` delete theirs here.
@@ -115,11 +115,11 @@ const installationWrite = (
   installation: Installation,
 ): Write<Installation> => ({
   fields: {
+    app_id_s: installation.app.appId,
     host_uid_s: installation.hostUid,
     phone_number_id_s: installation.phoneNumberId,
     state_s: installation.state,
     waba_id_s: installation.wabaId,
-    webhook_key_s: installation.app.webhookKey,
   },
   record: installation,
 });
@@ -138,6 +138,9 @@ const groupWrite = (group: Group): Write<Group> => ({
 /** `[* TO cut}`: everything strictly before `cut`. */
 const before = (field: string, cut: Date): string =>
   `${field}:[* TO ${solrDate(cut)}}`;
+
+/** The most numbers one brought Meta app's webhook is read for. */
+const APP_NUMBERS = 100;
 
 /** The queue's jobs not being worked: the one running is the queue's to end. */
 const IDLE_JOBS = "(*:* -state_s:processing)";
@@ -423,28 +426,16 @@ export class SolrWhatsAppStore implements WhatsAppStore {
 
   async saveInstallation(installation: Installation): Promise<void> {
     const key = keyOf(installation.wabaId, installation.phoneNumberId);
-    const webhookKey = installation.app.webhookKey;
     await this.records.locked(
-      [
-        lockKey(INSTALLATION, key),
-        uniqueLock("host", installation.hostUid),
-        ...(webhookKey ? [uniqueLock("webhook-key", webhookKey)] : []),
-      ],
+      [lockKey(INSTALLATION, key), uniqueLock("host", installation.hostUid)],
       async () => {
-        // What Postgres' unique host_uid and webhook_key refused.
+        // One host, one installation.
         await this.#refuseTaken(
           INSTALLATION,
           { host_uid_s: installation.hostUid },
           key,
           "A host another installation holds.",
         );
-        if (webhookKey)
-          await this.#refuseTaken(
-            INSTALLATION,
-            { webhook_key_s: webhookKey },
-            key,
-            "A webhook key another installation holds.",
-          );
         const {
           deliveryKey: _key,
           deliveryVersion: _version,
@@ -481,16 +472,13 @@ export class SolrWhatsAppStore implements WhatsAppStore {
     )[0];
   }
 
-  async installationByWebhookKey(
-    key: string,
-  ): Promise<Installation | undefined> {
-    return (
-      await this.#find<Installation>(
-        INSTALLATION,
-        { webhook_key_s: key },
-        { rows: 1 },
-      )
-    )[0];
+  async installationsByApp(appId: string): Promise<Installation[]> {
+    // One query on the app's id: the numbers one Meta app is connected with.
+    return this.#find<Installation>(
+      INSTALLATION,
+      { app_id_s: appId },
+      { rows: APP_NUMBERS },
+    );
   }
 
   async installations(state?: InstallationState): Promise<Installation[]> {
@@ -542,7 +530,7 @@ export class SolrWhatsAppStore implements WhatsAppStore {
         void [_token, _key, _secret, _version, _pin];
         return installationWrite({
           ...rest,
-          // The app's id stays; its secret and webhook address go.
+          // The app's id stays; its secret and verify token go.
           app: { appId: rest.app.appId },
           removedAt: at,
           state: "removed",

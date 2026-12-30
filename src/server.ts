@@ -55,7 +55,8 @@ export function routeOf(
 
 /**
  * The service's HTTP server: `/healthz` and `/readyz` on every role; the
- * ingress adds Meta's webhook (`GET` and `POST /whatsapp/webhook`). Anything
+ * ingress adds its routes (Meta's webhooks at each brought app's address,
+ * the install, Datalayer's deliveries). Anything
  * else is 404; a route that throws answers 500 and says nothing more.
  */
 export function createHttpServer(

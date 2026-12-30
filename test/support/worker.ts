@@ -72,9 +72,8 @@ export const HOST_KEY = "dlhk_test-only-host-key";
 export const BUSINESS_TOKEN = "EAAtest-only-business-token";
 /** The application's own Meta app's id. */
 export const APP_ID = "2000000000000002";
-/** The key of a test installation's own webhook address (`/whatsapp/webhook/<key>`), one per number. */
-export const webhookKeyOf = (phoneNumberId = PHONE_NUMBER_ID): string =>
-  `wk-${phoneNumberId}`.padEnd(24, "0").slice(0, 24);
+/** The webhook verify token a test installation's person brought. */
+export const VERIFY_TOKEN = "test-only-verify-token-brought";
 
 /** One call Meta's fake saw. */
 export type MetaCall = Readonly<{
@@ -583,7 +582,10 @@ export function installation(
         APP_SECRET,
         installationData("app-secret", wabaId, phoneNumberId),
       ),
-      webhookKey: webhookKeyOf(phoneNumberId),
+      verifyToken: cipher.encrypt(
+        VERIFY_TOKEN,
+        installationData("verify-token", wabaId, phoneNumberId),
+      ),
     },
     ...overrides,
   };

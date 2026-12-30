@@ -169,7 +169,7 @@ describe.each(storeCases("posts"))("an agent's post on $name", ({ store }) => {
     const routes = {
       "POST /datalayer/deliveries/:hostUid": noop,
       [`POST ${POST_ROUTE}`]: noop,
-      "GET /whatsapp/webhook/:key": noop,
+      "GET /whatsapp/apps/:appId/events": noop,
     };
     expect(
       routeOf(routes, "POST", "/datalayer/deliveries/host-1/post")?.params,
@@ -177,9 +177,9 @@ describe.each(storeCases("posts"))("an agent's post on $name", ({ store }) => {
     expect(
       routeOf(routes, "POST", "/datalayer/deliveries/host-1")?.params,
     ).toEqual({ hostUid: "host-1" });
-    expect(routeOf(routes, "GET", "/whatsapp/webhook/abc")?.params).toEqual({
-      key: "abc",
-    });
+    expect(routeOf(routes, "GET", "/whatsapp/apps/123/events")?.params).toEqual(
+      { appId: "123" },
+    );
     expect(
       routeOf(routes, "POST", "/datalayer/deliveries/host-1/other"),
     ).toBeUndefined();

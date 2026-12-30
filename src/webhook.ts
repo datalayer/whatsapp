@@ -11,6 +11,7 @@ import { GROUP_ID } from "./domain.js";
 import { PHONE_FIELDS } from "./observability.js";
 import type { Routes } from "./server.js";
 import {
+  type Installation,
   installationData,
   MESSAGE_STATUSES,
   type MessageStatus,
@@ -23,33 +24,37 @@ import {
   rawBodyOf,
   sameSecret,
   signedByMeta,
-  verifyTokenOf,
-  WEBHOOK_KEY,
 } from "./verify.js";
 
 /**
  * Meta's webhooks for the numbers this service answers on. Datalayer has no
- * Meta app: each application's developer connects the application's own,
- * and points it at the installation's own address, `/whatsapp/webhook/<key>`
- * (there is no shared address):
+ * Meta app, number or token: every app is one a person brings for an agent,
+ * registered with `POST /whatsapp/install` and pointed at its own address,
+ * `/whatsapp/apps/<app id>/events` (there is no shared address):
  *
- * - `GET /whatsapp/webhook/<key>`: Meta's endpoint verification, answered
- *   its `hub.challenge` when `hub.verify_token` is the one derived for the
- *   key (`verifyTokenOf`), before the number is connected too, since Meta
- *   verifies the address when it is saved; 403 otherwise.
- * - `POST /whatsapp/webhook/<key>`: 404 for a key no kept installation has;
- *   the raw body read up to 3 MB (413 past it), its `X-Hub-Signature-256`
- *   checked with that installation's own app secret alone (401 for any
- *   other); then only the entries of the installation's own business
- *   account are read, so that an app speaks for its own account and no
- *   other, and every change normalized: each message claimed by its wamid
- *   and enqueued with its claim in one transaction, each status kept as the
- *   message's furthest, each account event claimed by its content and the
- *   app it came through; answered 200 at once. A duplicate (Meta retries for
- *   days, says its retries may duplicate, and every app subscribed to a
- *   business account gets its webhooks) claims nothing and is answered 200.
- *   Anything not persisted answers 500, so that Meta tries again; what was
- *   persisted before is claimed already, and stays once.
+ * - `GET /whatsapp/apps/<app id>/events`: Meta's endpoint verification,
+ *   answered its `hub.challenge` when `hub.verify_token` is the verify token
+ *   the person brought with the app (kept encrypted with its installation);
+ *   404 for an app no kept installation has, 403 otherwise. The app is
+ *   registered first, its address saved in Meta's console after.
+ * - `POST /whatsapp/apps/<app id>/events`: 404 for an app no kept
+ *   installation has, before anything is read; the raw body read up to 3 MB
+ *   (413 past it), its `X-Hub-Signature-256` checked with that app's own
+ *   secret alone (401 for any other); then only the entries of the business
+ *   accounts the app's own installations hold are read, so that an app
+ *   speaks for its own accounts and no other, and every change normalized:
+ *   each message claimed by its wamid and enqueued with its claim in one
+ *   transaction, each status kept as the message's furthest, each account
+ *   event claimed by its content and the app it came through; answered 200
+ *   at once. A duplicate (Meta retries for days, says its retries may
+ *   duplicate, and every app subscribed to a business account gets its
+ *   webhooks) claims nothing and is answered 200. Anything not persisted
+ *   answers 500, so that Meta tries again; what was persisted before is
+ *   claimed already, and stays once.
+ *
+ * One app may hold several numbers: its installations are read in one
+ * lookup by the app's id, each keeping the app's secret and verify token
+ * under its own encryption.
  *
  * The ingress never calls Meta or Datalayer: the worker does. It drops every
  * phone number Meta sends (the sender's, a contact's, a status's recipient)
@@ -59,7 +64,15 @@ import {
  * reference before the first deploy.
  */
 
-export const WEBHOOK_PATH = "/whatsapp/webhook";
+/** Where Meta sends a brought app's webhooks, and verifies the address. */
+export const EVENTS_ROUTE = "/whatsapp/apps/:appId/events";
+
+/** The webhook address of one brought app, as the install answers it. */
+export const eventsUrlOf = (appUrl: string, appId: string): string =>
+  `${appUrl.replace(/\/+$/, "")}/whatsapp/apps/${encodeURIComponent(appId)}/events`;
+
+/** A Meta app's id: never anything else is read as one. */
+export const META_APP_ID = /^\d{1,32}$/;
 
 /** What a person's message becomes in the queue: no phone number, ever. */
 export type MessageJob = Readonly<{
@@ -520,58 +533,76 @@ export function normalize(body: unknown, appId: string): Normalized {
 }
 
 export type WebhookDependencies = Readonly<{
-  /** What each address's verify token is derived from (`verifyTokenOf`). */
-  verifySecret: string;
-  /** What opens an installation's app secret. */
+  /** What opens an installation's app secret and verify token. */
   cipher: Pick<SecretCipher, "decrypt">;
   queue: Pick<WorkQueue<WhatsAppJob>, "enqueue">;
   store: WhatsAppStore;
   logger: Logger;
 }>;
 
-/** The webhook key of a request on `/whatsapp/webhook/:key`, when it is one. */
-const keyOf = (request: IncomingMessage): string | undefined => {
-  const key = (request as IncomingMessage & { params?: Record<string, string> })
-    .params?.key;
-  return key && WEBHOOK_KEY.test(key) ? key : undefined;
-};
+/**
+ * The kept installations of the app a request on
+ * `/whatsapp/apps/:appId/events` names: none for anything that is not a
+ * Meta app's id, an unknown app, or one whose numbers were all removed.
+ */
+async function installationsOf(
+  dependencies: WebhookDependencies,
+  request: IncomingMessage,
+): Promise<{ appId: string; installations: Installation[] } | undefined> {
+  const appId = (
+    request as IncomingMessage & { params?: Record<string, string> }
+  ).params?.appId;
+  if (!appId || !META_APP_ID.test(appId)) return undefined;
+  const installations = (
+    await dependencies.store.installationsByApp(appId)
+  ).filter((one) => one.state !== "removed");
+  return installations.length ? { appId, installations } : undefined;
+}
 
-/** `GET` and `POST /whatsapp/webhook/<key>`: each installation's own address. */
+/** `GET` and `POST /whatsapp/apps/<app id>/events`: each brought app's own address. */
 export function webhookRoutes(dependencies: WebhookDependencies): Routes {
   return {
-    [`GET ${WEBHOOK_PATH}/:key`]: async (request, response) => {
-      const key = keyOf(request);
-      if (!key) return notFound(response);
-      verification(
-        dependencies,
-        request,
-        response,
-        verifyTokenOf(dependencies.verifySecret, key),
+    [`GET ${EVENTS_ROUTE}`]: async (request, response) => {
+      const app = await installationsOf(dependencies, request);
+      if (!app) {
+        dependencies.logger.warn("webhook.unknown_app", {});
+        return notFound(response);
+      }
+      const verifyTokens = app.installations.flatMap((one) =>
+        one.app.verifyToken
+          ? [
+              dependencies.cipher.decrypt(
+                one.app.verifyToken,
+                installationData("verify-token", one.wabaId, one.phoneNumberId),
+              ),
+            ]
+          : [],
       );
+      verification(dependencies, request, response, verifyTokens);
     },
-    [`POST ${WEBHOOK_PATH}/:key`]: async (request, response) => {
-      const key = keyOf(request);
-      const installation = key
-        ? await dependencies.store.installationByWebhookKey(key)
-        : undefined;
-      const sealed = installation?.app.appSecret;
-      if (!installation || installation.state === "removed" || !sealed) {
-        dependencies.logger.warn("webhook.unknown_address", {});
+    [`POST ${EVENTS_ROUTE}`]: async (request, response) => {
+      const app = await installationsOf(dependencies, request);
+      const appSecrets = new Set(
+        (app?.installations ?? []).flatMap((one) =>
+          one.app.appSecret
+            ? [
+                dependencies.cipher.decrypt(
+                  one.app.appSecret,
+                  installationData("app-secret", one.wabaId, one.phoneNumberId),
+                ),
+              ]
+            : [],
+        ),
+      );
+      if (!app || !appSecrets.size) {
+        dependencies.logger.warn("webhook.unknown_app", {});
         request.resume();
         return notFound(response);
       }
-      const appSecret = dependencies.cipher.decrypt(
-        sealed,
-        installationData(
-          "app-secret",
-          installation.wabaId,
-          installation.phoneNumberId,
-        ),
-      );
       await receive(dependencies, request, response, {
-        appId: installation.app.appId,
-        appSecret,
-        wabaId: installation.wabaId,
+        appId: app.appId,
+        appSecrets: [...appSecrets],
+        wabaIds: new Set(app.installations.map((one) => one.wabaId)),
       });
     },
   };
@@ -586,13 +617,15 @@ function verification(
   dependencies: WebhookDependencies,
   request: IncomingMessage,
   response: ServerResponse,
-  verifyToken: string,
+  /** The verify tokens brought with the app: one per number, often the same. */
+  verifyTokens: readonly string[],
 ): void {
   const query = new URL(request.url ?? "/", "http://localhost").searchParams;
   const challenge = query.get("hub.challenge") ?? "";
+  const given = query.get("hub.verify_token") ?? "";
   if (
     query.get("hub.mode") === "subscribe" &&
-    sameSecret(query.get("hub.verify_token") ?? "", verifyToken) &&
+    verifyTokens.some((one) => sameSecret(given, one)) &&
     /^[\x21-\x7e]{1,256}$/.test(challenge)
   ) {
     response.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
@@ -605,12 +638,12 @@ function verification(
 }
 
 /**
- * A body's entries of one business account only: what an installation's app
- * may speak for. The rest is set aside, counted by the caller.
+ * A body's entries of an app's own business accounts only: what a brought
+ * app may speak for. The rest is set aside, counted by the caller.
  */
-export function onlyAccount(
+export function onlyAccounts(
   body: unknown,
-  wabaId: string,
+  wabaIds: ReadonlySet<string>,
 ): { body: unknown; foreign: number } {
   if (!body || typeof body !== "object") return { body, foreign: 0 };
   const entries = (body as { entry?: unknown }).entry;
@@ -619,7 +652,7 @@ export function onlyAccount(
     (one: unknown) =>
       !!one &&
       typeof one === "object" &&
-      (one as { id?: unknown }).id === wabaId,
+      wabaIds.has((one as { id?: unknown }).id as string),
   );
   return {
     body: { ...body, entry: kept },
@@ -631,8 +664,13 @@ async function receive(
   dependencies: WebhookDependencies,
   request: IncomingMessage,
   response: ServerResponse,
-  /** The installation's app, and its account: only that account's entries are read. */
-  through: Readonly<{ appId: string; appSecret: string; wabaId: string }>,
+  /** The brought app, and its accounts: only those accounts' entries are read. */
+  through: Readonly<{
+    appId: string;
+    /** The app's secret as each of its installations keeps it: one, unless rotated between two. */
+    appSecrets: readonly string[];
+    wabaIds: ReadonlySet<string>;
+  }>,
 ): Promise<void> {
   const send = (status: number) => {
     response.writeHead(status);
@@ -651,15 +689,15 @@ async function receive(
     }
     throw error;
   }
-  if (!signedByMeta(request, rawBody, through.appSecret)) {
+  if (!through.appSecrets.some((one) => signedByMeta(request, rawBody, one))) {
     dependencies.logger.warn("webhook.unsigned", { size: rawBody.length });
     return send(401);
   }
   let normalized: Normalized;
   try {
-    const only = onlyAccount(
+    const only = onlyAccounts(
       JSON.parse(rawBody.toString("utf8")) as unknown,
-      through.wabaId,
+      through.wabaIds,
     );
     if (only.foreign)
       dependencies.logger.warn("webhook.foreign_account", {

@@ -34,14 +34,6 @@ const schema = z
       .string()
       .regex(/^[a-z][a-z0-9_-]*$/, "a Solr collection name")
       .default("whatsapp"),
-    /**
-     * What each webhook address's verify token is derived from (HMAC-SHA256
-     * of its key): the service's own, generated once by the chart and kept.
-     * Datalayer has no Meta app: each application's developer brings theirs.
-     */
-    DATALAYER_WHATSAPP_VERIFY_SECRET: z
-      .string()
-      .min(32, "at least 32 characters"),
     /** The Graph API and its version. */
     DATALAYER_WHATSAPP_GRAPH_URL: z
       .url()
@@ -49,7 +41,10 @@ const schema = z
       .default("https://graph.facebook.com/v23.0"),
     /**
      * What every secret at rest is encrypted with (AES-256-GCM): the host
-     * keys, business tokens, PINs and delivery secrets. 32 bytes, base64.
+     * keys, business tokens, PINs, delivery secrets, and each brought Meta
+     * app's secret and webhook verify token. 32 bytes, base64. Nothing of
+     * Meta's is a setting: every app, number and token is one a person
+     * brings for an agent, kept with its installation.
      */
     DATALAYER_WHATSAPP_SECRET_KEY: secret,
     DATALAYER_WHATSAPP_SECRET_KEY_VERSION: z.coerce

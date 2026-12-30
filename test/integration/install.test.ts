@@ -4,16 +4,14 @@ import {
   INSTALL_PATH,
   INSTALL_WORDS,
   installRoutes,
-  WEBHOOK_ADDRESS_PATH,
 } from "../../src/install.js";
 import { MetaError, TOKEN_SCOPES } from "../../src/meta-port.js";
 import { Metrics } from "../../src/observability.js";
 import { removeInstallation } from "../../src/removal.js";
 import { installationData } from "../../src/store.js";
-import { verifyTokenOf } from "../../src/verify.js";
 import {
+  eventsUrlOf,
   WEBHOOK_FIELDS,
-  WEBHOOK_PATH,
   webhookRoutes,
   type WhatsAppJob,
 } from "../../src/webhook.js";
@@ -26,7 +24,6 @@ import {
   PHONE_NUMBER_ID,
   serve,
   sign,
-  VERIFY_SECRET,
   WABA,
   webhook,
 } from "../support/meta.js";
@@ -35,16 +32,16 @@ import { storeCases } from "../support/stores.js";
 import { APP_ID, FakeClock, FakeMeta, testCipher } from "../support/worker.js";
 
 /**
- * Connecting a number with the application's own Meta app (the one way:
- * Datalayer has none), on a real socket and each store: the webhook address
- * and its verify token answered before anything is kept, Meta's
- * verification answered on it, the token checked with the app's own token
- * (its app, valid, both permissions), the account and number found from it,
- * the app subscribed, a registered number not registered again, the
- * templates, the bind and the delivery address, every secret encrypted, and
- * each webhook of the address checked with that app's secret alone and read
- * for its own account only. Each refusal stores nothing; a reinstall
- * replaces the old installation.
+ * Connecting a number with a Meta app a person brings (the one way:
+ * Datalayer has none), on a real socket and each store: the token checked
+ * with the app's own token (its app, valid, both permissions), the account
+ * and number found from it, the app subscribed, a registered number not
+ * registered again, the templates, the bind and the delivery address, every
+ * secret encrypted, the app's webhook address answered, Meta's verification
+ * answered on it with the verify token brought, and each webhook of the
+ * address checked with that app's secret alone and read for its own
+ * accounts only. Each refusal stores nothing; a reinstall replaces the old
+ * installation; an app nobody brought has no address.
  */
 
 const WEB = "https://datalayer.ai";
@@ -53,6 +50,10 @@ const APP = "https://whatsapp.datalayer.run";
 // Built here, so that no secret scanner takes it for a credential.
 const OWN_SECRET = `${"test".repeat(4)}${"0".repeat(16)}`;
 const OWN_TOKEN = "EAAtest-only-system-user-token";
+/** The webhook verify token the person chose: a test value. */
+const OWN_VERIFY = `${"verify-".repeat(2)}chosen-by-the-person`;
+/** The brought app's webhook address, as Meta calls it. */
+const EVENTS = `/whatsapp/apps/${APP_ID}/events`;
 
 describe.each(storeCases("install"))(
   "the install on $name",
@@ -78,7 +79,6 @@ describe.each(storeCases("install"))(
           logger,
           queue,
           store: kept,
-          verifySecret: VERIFY_SECRET,
         }),
         ...installRoutes({
           appUrl: APP,
@@ -87,7 +87,6 @@ describe.each(storeCases("install"))(
           logger,
           port: meta,
           store: kept,
-          verifySecret: VERIFY_SECRET,
           webUrl: WEB,
           window,
         }),
@@ -106,23 +105,17 @@ describe.each(storeCases("install"))(
           },
           method: "POST",
         });
-      const address = async (key?: string) =>
-        (await (
-          await post(WEBHOOK_ADDRESS_PATH, key ? { key } : {})
-        ).json()) as {
-          key: string;
-          callback_url: string;
-          verify_token: string;
-          fields: string[];
-        };
-      const deliver = (key: string, body: string, secret = OWN_SECRET) =>
-        fetch(`${served.url}${WEBHOOK_PATH}/${key}`, {
+      const deliver = (body: string, secret = OWN_SECRET, app = APP_ID) =>
+        fetch(`${served.url}/whatsapp/apps/${app}/events`, {
           body,
           headers: { "x-hub-signature-256": sign(body, secret) },
           method: "POST",
         });
+      const verify = (token: string, app = APP_ID) =>
+        fetch(
+          `${served.url}/whatsapp/apps/${app}/events?hub.mode=subscribe&hub.verify_token=${encodeURIComponent(token)}&hub.challenge=42`,
+        );
       return {
-        address,
         cipher,
         deliver,
         hosts,
@@ -133,63 +126,61 @@ describe.each(storeCases("install"))(
         post,
         queue,
         served,
+        verify,
         window,
       };
     };
-    const request = (key: string, extra: Record<string, unknown> = {}) => ({
+    const request = (extra: Record<string, unknown> = {}) => ({
       app_id: APP_ID,
       app_secret: OWN_SECRET,
       bind_code: "dlhb_bind-code-1",
       privacy: "https://acme.example/privacy",
       support: "support@acme.example",
       token: OWN_TOKEN,
-      webhook_key: key,
+      verify_token: OWN_VERIFY,
       ...extra,
     });
 
-    it("gives the app's webhook address and verify token, keeps nothing, and answers Meta's verification on it", async () => {
-      const { address, kept, served } = await setup();
-      const given = await address();
-      expect(given.key).toMatch(/^[A-Za-z0-9_-]{24}$/);
-      expect(given.callback_url).toBe(`${APP}${WEBHOOK_PATH}/${given.key}`);
-      expect(given.verify_token).toBe(verifyTokenOf(VERIFY_SECRET, given.key));
-      expect(given.verify_token).not.toBe(VERIFY_SECRET);
-      expect(given.fields).toEqual([...WEBHOOK_FIELDS]);
-      // The messages, the five account fields and the Groups API's four.
-      expect(given.fields).toHaveLength(10);
-      // The same key again: the same address, for a page opened again.
-      expect(await address(given.key)).toEqual(given);
-      expect((await address()).key).not.toBe(given.key);
+    it("answers Meta's verification with the verify token brought with the app, once it is connected and never before", async () => {
+      const { kept, post, served, verify } = await setup();
+      // Nobody brought the app yet: it has no address.
+      expect((await verify(OWN_VERIFY)).status).toBe(404);
       expect(await kept.installations()).toEqual([]);
-      const verify = (key: string, token: string) =>
-        fetch(
-          `${served.url}${WEBHOOK_PATH}/${key}?hub.mode=subscribe&hub.verify_token=${encodeURIComponent(token)}&hub.challenge=42`,
-        );
-      const answered = await verify(given.key, given.verify_token);
+      expect((await post(INSTALL_PATH, request())).status).toBe(200);
+      const answered = await verify(OWN_VERIFY);
       expect(answered.status).toBe(200);
       expect(await answered.text()).toBe("42");
-      // The service's verify secret is not this address's verify token.
-      expect((await verify(given.key, VERIFY_SECRET)).status).toBe(403);
-      // There is no shared address.
-      expect(
-        (
-          await fetch(
-            `${served.url}${WEBHOOK_PATH}?hub.mode=subscribe&hub.verify_token=${encodeURIComponent(given.verify_token)}&hub.challenge=42`,
-          )
-        ).status,
-      ).toBe(404);
-      expect((await verify("not-a-key", given.verify_token)).status).toBe(404);
+      expect((await verify("another-verify-token")).status).toBe(403);
+      // The app's secret is not its verify token.
+      expect((await verify(OWN_SECRET)).status).toBe(403);
+      // Another app, and what is not an app's id: no address.
+      expect((await verify(OWN_VERIFY, "2000000000000003")).status).toBe(404);
+      expect((await verify(OWN_VERIFY, "not-an-app")).status).toBe(404);
+      // There is no shared address, and none is handed out before the install.
+      for (const path of ["/whatsapp/webhook", "/whatsapp/apps/events"])
+        expect(
+          (
+            await fetch(
+              `${served.url}${path}?hub.mode=subscribe&hub.verify_token=${encodeURIComponent(OWN_VERIFY)}&hub.challenge=42`,
+            )
+          ).status,
+        ).toBe(404);
+      expect((await post("/whatsapp/install/webhook", {})).status).toBe(404);
     });
 
     it("connects a number: the token checked with the app's own, Meta's steps, the bind, the delivery address, every secret encrypted", async () => {
-      const { address, cipher, hosts, kept, meta, post, lines } = await setup();
-      const { key } = await address();
-      const response = await post(INSTALL_PATH, request(key));
+      const { cipher, hosts, kept, meta, post, lines } = await setup();
+      const response = await post(INSTALL_PATH, request());
       expect(response.headers.get("access-control-allow-origin")).toBe(WEB);
       expect(await response.json()).toEqual({
+        callback_url: `${APP}${EVENTS}`,
         connected: true,
+        // The messages, the five account fields and the Groups API's four.
+        fields: [...WEBHOOK_FIELDS],
         name: "Acme SRL",
       });
+      expect(WEBHOOK_FIELDS).toHaveLength(10);
+      expect(eventsUrlOf(`${APP}/`, APP_ID)).toBe(`${APP}${EVENTS}`);
       expect(meta.calls.map((one) => one.method)).toEqual([
         "tokenOf",
         "numbers",
@@ -235,7 +226,11 @@ describe.each(storeCases("install"))(
         wabaId: WABA,
       });
       expect(installation?.app.appId).toBe(APP_ID);
-      expect(installation?.app.webhookKey).toBe(key);
+      expect(Object.keys(installation!.app).sort()).toEqual([
+        "appId",
+        "appSecret",
+        "verifyToken",
+      ]);
       const open = (
         what: Parameters<typeof installationData>[0],
         value: unknown,
@@ -258,6 +253,9 @@ describe.each(storeCases("install"))(
           installationData("app-secret", WABA, PHONE_NUMBER_ID),
         ),
       ).toBe(OWN_SECRET);
+      expect(open("verify-token", installation?.app.verifyToken)).toBe(
+        OWN_VERIFY,
+      );
       expect(
         cipher.decrypt(
           installation!.businessToken!,
@@ -274,6 +272,7 @@ describe.each(storeCases("install"))(
       for (const secret of [
         OWN_SECRET,
         OWN_TOKEN,
+        OWN_VERIFY,
         "dlhk_bound-1",
         String(pin),
         "dlws_test-only",
@@ -281,6 +280,7 @@ describe.each(storeCases("install"))(
         expect(raw).not.toContain(secret);
       expect(lines.join("\n")).not.toContain(OWN_SECRET);
       expect(lines.join("\n")).not.toContain(OWN_TOKEN);
+      expect(lines.join("\n")).not.toContain(OWN_VERIFY);
       if (collection)
         expect(
           (
@@ -293,10 +293,9 @@ describe.each(storeCases("install"))(
     });
 
     it("stores nothing for a spent or expired bind code, and takes the app off the account", async () => {
-      const { address, hosts, kept, meta, post } = await setup();
+      const { hosts, kept, meta, post } = await setup();
       hosts.spentCodes.add("dlhb_bind-code-1");
-      const { key } = await address();
-      const response = await post(INSTALL_PATH, request(key));
+      const response = await post(INSTALL_PATH, request());
       expect(response.status).toBe(400);
       expect(await response.json()).toEqual({ error: INSTALL_WORDS.bind });
       expect(await kept.installations()).toEqual([]);
@@ -310,14 +309,13 @@ describe.each(storeCases("install"))(
     });
 
     it("stores nothing when Meta refuses a step", async () => {
-      const { address, hosts, kept, meta, post } = await setup();
-      const { key } = await address();
+      const { hosts, kept, meta, post } = await setup();
       meta.failNext("register", new MetaError(400, 133016, undefined, "x"));
-      expect(await (await post(INSTALL_PATH, request(key))).json()).toEqual({
+      expect(await (await post(INSTALL_PATH, request())).json()).toEqual({
         error: INSTALL_WORDS.meta,
       });
       meta.failNext("numbers", new MetaError(500, 1, undefined, "x"));
-      expect(await (await post(INSTALL_PATH, request(key))).json()).toEqual({
+      expect(await (await post(INSTALL_PATH, request())).json()).toEqual({
         error: INSTALL_WORDS.meta,
       });
       expect(hosts.binds).toEqual([]);
@@ -325,16 +323,11 @@ describe.each(storeCases("install"))(
     });
 
     it("replaces the old installation when the same number is connected again, and reconnects a removed one", async () => {
-      const { address, hosts, kept, post } = await setup();
-      const { key } = await address();
-      expect((await post(INSTALL_PATH, request(key))).status).toBe(200);
+      const { hosts, kept, post } = await setup();
+      expect((await post(INSTALL_PATH, request())).status).toBe(200);
       expect(
-        (
-          await post(
-            INSTALL_PATH,
-            request(key, { bind_code: "dlhb_bind-code-2" }),
-          )
-        ).status,
+        (await post(INSTALL_PATH, request({ bind_code: "dlhb_bind-code-2" })))
+          .status,
       ).toBe(200);
       const all = await kept.installations();
       expect(all).toHaveLength(1);
@@ -344,23 +337,19 @@ describe.each(storeCases("install"))(
       await kept.removeInstallation(WABA, PHONE_NUMBER_ID, new Date());
       expect((await kept.installations())[0]?.businessToken).toBeUndefined();
       expect(
-        (
-          await post(
-            INSTALL_PATH,
-            request(key, { bind_code: "dlhb_bind-code-3" }),
-          )
-        ).status,
+        (await post(INSTALL_PATH, request({ bind_code: "dlhb_bind-code-3" })))
+          .status,
       ).toBe(200);
       const [again] = await kept.installations();
       expect(again?.state).toBe("active");
       expect(again?.businessToken).toBeDefined();
       expect(again?.removedAt).toBeUndefined();
-      expect(again?.app.webhookKey).toBe(key);
+      expect(again?.app.verifyToken).toBeDefined();
     });
 
     it("answers the card's preflight from its origin only, and refuses a connection without an https privacy page", async () => {
-      const { address, kept, meta, post, served } = await setup();
-      for (const path of [INSTALL_PATH, WEBHOOK_ADDRESS_PATH]) {
+      const { kept, meta, post, served } = await setup();
+      for (const path of [INSTALL_PATH]) {
         const preflight = await fetch(`${served.url}${path}`, {
           headers: { origin: WEB },
           method: "OPTIONS",
@@ -376,8 +365,7 @@ describe.each(storeCases("install"))(
         expect(elsewhere.status).toBe(403);
         expect(elsewhere.headers.get("access-control-allow-origin")).toBeNull();
       }
-      const { key } = await address();
-      const { privacy: _privacy, ...without } = request(key);
+      const { privacy: _privacy, ...without } = request();
       void _privacy;
       expect((await post(INSTALL_PATH, without)).status).toBe(400);
       for (const privacy of [
@@ -385,9 +373,9 @@ describe.each(storeCases("install"))(
         "acme.example/privacy",
         "https://localhost/privacy",
       ])
-        expect(
-          (await post(INSTALL_PATH, request(key, { privacy }))).status,
-        ).toBe(400);
+        expect((await post(INSTALL_PATH, request({ privacy }))).status).toBe(
+          400,
+        );
       // Embedded Signup's request is not one this service takes any more.
       expect(
         (
@@ -406,10 +394,9 @@ describe.each(storeCases("install"))(
     });
 
     it("does not register a number on the Cloud API already, and keeps the PIN only when given", async () => {
-      const { address, kept, meta, post } = await setup();
+      const { kept, meta, post } = await setup();
       meta.registered = true;
-      const { key } = await address();
-      expect((await post(INSTALL_PATH, request(key))).status).toBe(200);
+      expect((await post(INSTALL_PATH, request())).status).toBe(200);
       expect(meta.calls.some((one) => one.method === "register")).toBe(false);
       expect((await kept.installations())[0]?.pin).toBeUndefined();
       meta.registered = false;
@@ -417,7 +404,7 @@ describe.each(storeCases("install"))(
         (
           await post(
             INSTALL_PATH,
-            request(key, { bind_code: "dlhb_bind-code-2", pin: "246813" }),
+            request({ bind_code: "dlhb_bind-code-2", pin: "246813" }),
           )
         ).status,
       ).toBe(200);
@@ -427,10 +414,9 @@ describe.each(storeCases("install"))(
     });
 
     it("says a PIN Meta refuses, and keeps nothing", async () => {
-      const { address, hosts, kept, lines, meta, post } = await setup();
+      const { hosts, kept, lines, meta, post } = await setup();
       meta.failNext("register", new MetaError(400, 133005, undefined, "x"));
-      const { key } = await address();
-      expect(await (await post(INSTALL_PATH, request(key))).json()).toEqual({
+      expect(await (await post(INSTALL_PATH, request())).json()).toEqual({
         error: INSTALL_WORDS.pinMismatch,
       });
       expect(hosts.binds).toEqual([]);
@@ -439,10 +425,9 @@ describe.each(storeCases("install"))(
     });
 
     it("refuses an app Meta does not know, a token of another app, an invalid one, one without both permissions", async () => {
-      const { address, kept, meta, post } = await setup();
-      const { key } = await address();
+      const { kept, meta, post } = await setup();
       const said = async () =>
-        (await (await post(INSTALL_PATH, request(key))).json()) as {
+        (await (await post(INSTALL_PATH, request())).json()) as {
           error?: string;
         };
       meta.failNext("tokenOf", new MetaError(400, 101, undefined, "x"));
@@ -468,24 +453,21 @@ describe.each(storeCases("install"))(
     });
 
     it("takes the account the card names when the token's grant names none, and refuses one it does not reach", async () => {
-      const { address, kept, meta, post } = await setup();
-      const { key } = await address();
+      const { kept, meta, post } = await setup();
       // A system user's grant over every account assigned to it names none.
       meta.tokenGrant = { ...meta.tokenGrant, accounts: [] };
-      expect(await (await post(INSTALL_PATH, request(key))).json()).toEqual({
+      expect(await (await post(INSTALL_PATH, request())).json()).toEqual({
         error: INSTALL_WORDS.noAccount,
       });
       // An account Meta refuses to this token is said as not reached.
       meta.failNext("numbers", new MetaError(403, 200, undefined, "x"));
       expect(
-        await (
-          await post(INSTALL_PATH, request(key, { waba_id: WABA }))
-        ).json(),
+        await (await post(INSTALL_PATH, request({ waba_id: WABA }))).json(),
       ).toEqual({ error: INSTALL_WORDS.notTheAccount });
       expect(await kept.installations()).toEqual([]);
       // Named on the card, it is the one: listing its numbers proves the token reaches it.
       const connected = (await (
-        await post(INSTALL_PATH, request(key, { waba_id: WABA }))
+        await post(INSTALL_PATH, request({ waba_id: WABA }))
       ).json()) as { connected?: boolean };
       expect(connected.connected).toBe(true);
       expect((await kept.installations()).map((one) => one.wabaId)).toEqual([
@@ -494,15 +476,11 @@ describe.each(storeCases("install"))(
     });
 
     it("refuses an account the card names outside the accounts the token's grant names", async () => {
-      const { address, kept, meta, post } = await setup();
-      const { key } = await address();
+      const { kept, meta, post } = await setup();
       meta.tokenGrant = { ...meta.tokenGrant, accounts: [WABA] };
       expect(
         await (
-          await post(
-            INSTALL_PATH,
-            request(key, { waba_id: "8000000000000008" }),
-          )
+          await post(INSTALL_PATH, request({ waba_id: "8000000000000008" }))
         ).json(),
       ).toEqual({ error: INSTALL_WORDS.notTheAccount });
       expect(meta.calls.some((one) => one.method === "numbers")).toBe(false);
@@ -510,15 +488,14 @@ describe.each(storeCases("install"))(
     });
 
     it("finds the number across the token's accounts, or asks which", async () => {
-      const { address, kept, meta, post } = await setup();
-      const { key } = await address();
+      const { kept, meta, post } = await setup();
       meta.tokenGrant = { ...meta.tokenGrant, accounts: [WABA, "777"] };
-      expect(await (await post(INSTALL_PATH, request(key))).json()).toEqual({
+      expect(await (await post(INSTALL_PATH, request())).json()).toEqual({
         error: INSTALL_WORDS.whichNumber,
       });
       expect(
         await (
-          await post(INSTALL_PATH, request(key, { phone_number_id: "999" }))
+          await post(INSTALL_PATH, request({ phone_number_id: "999" }))
         ).json(),
       ).toEqual({ error: INSTALL_WORDS.notTheNumber });
       expect(await kept.installations()).toEqual([]);
@@ -527,62 +504,88 @@ describe.each(storeCases("install"))(
         (
           await post(
             INSTALL_PATH,
-            request(key, { phone_number_id: PHONE_NUMBER_ID }),
+            request({ phone_number_id: PHONE_NUMBER_ID }),
           )
         ).status,
       ).toBe(200);
     });
 
-    it("refuses an address another number has, a post from elsewhere, and a malformed request", async () => {
-      const { address, kept, meta, post } = await setup();
-      const { key } = await address();
-      expect((await post(INSTALL_PATH, request(key))).status).toBe(200);
+    it("connects a second number with the same app at the same address, each number's secrets its own", async () => {
+      const { cipher, deliver, kept, meta, post, queue, verify } =
+        await setup();
+      expect((await post(INSTALL_PATH, request())).status).toBe(200);
       meta.numbersOf = [{ id: "555", verifiedName: "Acme SRL" }];
+      const second = await post(
+        INSTALL_PATH,
+        request({
+          bind_code: "dlhb_bind-code-2",
+          verify_token: "another-verify-token",
+        }),
+      );
+      expect(await second.json()).toMatchObject({
+        callback_url: `${APP}${EVENTS}`,
+        connected: true,
+      });
+      const all = await kept.installationsByApp(APP_ID);
+      expect(all.map((one) => one.phoneNumberId).sort()).toEqual(
+        ["555", PHONE_NUMBER_ID].sort(),
+      );
+      // Each number's copy of the app's secret opens with its own number only.
+      for (const one of all)
+        expect(
+          cipher.decrypt(
+            one.app.appSecret!,
+            installationData("app-secret", one.wabaId, one.phoneNumberId),
+          ),
+        ).toBe(OWN_SECRET);
+      expect(await kept.installationsByApp("2000000000000003")).toEqual([]);
+      // Either number's verify token verifies the app's one address.
+      expect((await verify(OWN_VERIFY)).status).toBe(200);
+      expect((await verify("another-verify-token")).status).toBe(200);
+      expect((await verify("a-third-verify-token")).status).toBe(403);
+      const body = webhook({ messages: [message("wamid.S1")] });
+      expect((await deliver(body)).status).toBe(200);
+      expect(queue.items).toHaveLength(1);
+    });
+
+    it("refuses a post from elsewhere and a malformed request", async () => {
+      const { kept, post } = await setup();
       expect(
-        await (
-          await post(
-            INSTALL_PATH,
-            request(key, { bind_code: "dlhb_bind-code-2" }),
-          )
-        ).json(),
-      ).toEqual({ error: INSTALL_WORDS.webhookTaken });
-      expect(
-        (await post(INSTALL_PATH, request(key), "https://evil.example")).status,
+        (await post(INSTALL_PATH, request(), "https://evil.example")).status,
       ).toBe(403);
-      expect(
-        (await post(INSTALL_PATH, request(key, { extra: 1 }))).status,
-      ).toBe(400);
-      expect((await post(INSTALL_PATH, request("short"))).status).toBe(400);
-      expect((await post(WEBHOOK_ADDRESS_PATH, { key: "short" })).status).toBe(
+      expect((await post(INSTALL_PATH, request({ extra: 1 }))).status).toBe(
         400,
       );
-      expect(await kept.installations()).toHaveLength(1);
+      // A verify token is brought: none, a short one, one with a space.
+      for (const verify_token of [undefined, "short", "with a space in it"])
+        expect(
+          (await post(INSTALL_PATH, request({ verify_token }))).status,
+        ).toBe(400);
+      expect(await kept.installations()).toEqual([]);
     });
 
     it("reads the address's webhooks with the app's own secret only, for its own account only", async () => {
-      const { address, deliver, lines, post, queue } = await setup();
-      const { key } = await address();
+      const { deliver, lines, post, queue } = await setup();
       const body = webhook({ messages: [message("wamid.O1")] });
-      // Not connected yet: no installation has the address.
-      expect((await deliver(key, body)).status).toBe(404);
-      expect((await post(INSTALL_PATH, request(key))).status).toBe(200);
-      expect((await deliver(key, body, APP_SECRET)).status).toBe(401);
-      expect((await deliver(key, body, "another-app-secret")).status).toBe(401);
+      // Not connected yet: the app has no address.
+      expect((await deliver(body)).status).toBe(404);
+      expect((await post(INSTALL_PATH, request())).status).toBe(200);
+      expect((await deliver(body, APP_SECRET)).status).toBe(401);
+      expect((await deliver(body, "another-app-secret")).status).toBe(401);
       expect(queue.items).toEqual([]);
-      expect((await deliver(key, body)).status).toBe(200);
+      expect((await deliver(body)).status).toBe(200);
       expect(queue.items.map((one) => one.key)).toHaveLength(1);
       // Another account's entry, signed by this app: set aside.
       const foreign = body.replace(`"id":"${WABA}"`, '"id":"888"');
-      expect((await deliver(key, foreign)).status).toBe(200);
+      expect((await deliver(foreign)).status).toBe(200);
       expect(queue.items).toHaveLength(1);
       expect(lines.join("\n")).toContain("webhook.foreign_account");
     });
 
     it("ends the address and leaves the app's subscription when the number is removed", async () => {
-      const { address, cipher, deliver, hosts, kept, logger, meta, post } =
+      const { cipher, deliver, hosts, kept, logger, meta, post } =
         await setup();
-      const { key } = await address();
-      expect((await post(INSTALL_PATH, request(key))).status).toBe(200);
+      expect((await post(INSTALL_PATH, request())).status).toBe(200);
       const [installation] = await kept.installations();
       expect(
         await removeInstallation(
@@ -606,15 +609,11 @@ describe.each(storeCases("install"))(
       const [removed] = await kept.installations();
       expect(removed?.app).toEqual({ appId: APP_ID });
       const body = webhook({ messages: [message("wamid.O2")] });
-      expect((await deliver(key, body)).status).toBe(404);
-      // The address may be used again.
+      expect((await deliver(body)).status).toBe(404);
+      // The app may be brought again.
       expect(
-        (
-          await post(
-            INSTALL_PATH,
-            request(key, { bind_code: "dlhb_bind-code-2" }),
-          )
-        ).status,
+        (await post(INSTALL_PATH, request({ bind_code: "dlhb_bind-code-2" })))
+          .status,
       ).toBe(200);
     });
   },

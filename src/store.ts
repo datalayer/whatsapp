@@ -150,24 +150,31 @@ export type Installation = Readonly<{
   /** When the number was last connected through Datalayer (kept by the store). */
   installedAt?: Date;
   /**
-   * The application developer's own Meta app the number is connected with
-   * (Datalayer has none): the app's id, the key of its webhook address
-   * (`/whatsapp/webhook/<key>`) and its secret, which signs that address's
-   * webhooks. The business token is the app's system user token. A removed
-   * installation keeps the app's id only.
+   * The Meta app a person brought for the agent, which the number is
+   * connected with (Datalayer has none): the app's id, which names its
+   * webhook address (`/whatsapp/apps/<app id>/events`), its secret, which
+   * signs that address's webhooks, and the verify token the person chose,
+   * which Meta echoes when the address is saved. The business token is the
+   * app's system user token. A removed installation keeps the app's id only.
    */
   app: InstallationApp;
 }>;
 
 export type InstallationApp = Readonly<{
   appId: string;
-  webhookKey?: string;
   appSecret?: EncryptedSecret;
+  verifyToken?: EncryptedSecret;
 }>;
 
 /** What each secret of an installation is bound to (its associated data). */
 export const installationData = (
-  what: "host-key" | "business-token" | "pin" | "delivery" | "app-secret",
+  what:
+    | "host-key"
+    | "business-token"
+    | "pin"
+    | "delivery"
+    | "app-secret"
+    | "verify-token",
   wabaId: string,
   phoneNumberId: string,
 ): string => `${what}:${wabaId}:${phoneNumberId}`;
@@ -307,8 +314,12 @@ export interface WhatsAppStore {
     phoneNumberId: string,
   ): Promise<Installation | undefined>;
   installationByHost(hostUid: string): Promise<Installation | undefined>;
-  /** The installation a webhook address names (`/whatsapp/webhook/<key>`). */
-  installationByWebhookKey(key: string): Promise<Installation | undefined>;
+  /**
+   * The installations a brought Meta app's webhook address speaks for
+   * (`/whatsapp/apps/<app id>/events`): one per number connected with the
+   * app, removed ones too (they keep no secret).
+   */
+  installationsByApp(appId: string): Promise<Installation[]>;
   installations(state?: InstallationState): Promise<Installation[]>;
   /** Pause or resume: `false` for an unknown or removed installation. */
   setInstallationState(
@@ -657,11 +668,9 @@ export class MemoryStore implements WhatsAppStore {
     );
   }
 
-  async installationByWebhookKey(
-    key: string,
-  ): Promise<Installation | undefined> {
-    return [...this.#installations.values()].find(
-      (one) => one.app.webhookKey === key,
+  async installationsByApp(appId: string): Promise<Installation[]> {
+    return [...this.#installations.values()].filter(
+      (one) => one.app.appId === appId,
     );
   }
 
@@ -700,7 +709,7 @@ export class MemoryStore implements WhatsAppStore {
     void [_token, _key, _secret, _version, _pin];
     await this.saveInstallation({
       ...rest,
-      // The app's id stays; its secret and webhook address go.
+      // The app's id stays; its secret and verify token go.
       app: { appId: rest.app.appId },
       removedAt: at,
       state: "removed",

@@ -21,30 +21,21 @@ import {
 } from "./meta-port.js";
 import type { Routes } from "./server.js";
 import { installationData, type WhatsAppStore } from "./store.js";
-import {
-  BodyTooLargeError,
-  newWebhookKey,
-  rawBodyOf,
-  verifyTokenOf,
-  WEBHOOK_KEY,
-} from "./verify.js";
-import { WEBHOOK_FIELDS, WEBHOOK_PATH } from "./webhook.js";
+import { BodyTooLargeError, rawBodyOf } from "./verify.js";
+import { eventsUrlOf, WEBHOOK_FIELDS } from "./webhook.js";
 import { TEMPLATES, type WindowKeeper } from "./window.js";
 
 /**
- * Install with the application's own Meta app. Datalayer has no Meta app
- * and is not a Meta Tech Provider: each Datalayer application that answers
- * on WhatsApp has its own Meta app, created by its developer under their own
- * business portfolio, so that each application's number, webhook, quality
- * and billing stay its own. The application's Ship card makes the pending
- * installation at Datalayer (its one-use bind code), then asks
- * `POST /whatsapp/install/webhook` for the app's webhook address
- * (`/whatsapp/webhook/<key>`, a new unguessable key) and its verify token
- * (derived from the key with the service's own verify secret: nothing is
- * kept until the number is connected, and Meta's verification is answered
- * already). The developer puts both in the app, then the card posts the
- * bind code, the key, the app's id and secret and a system user token to
- * `POST /whatsapp/install`. Only the card's origin may post (CORS).
+ * Install with a Meta app a person brings for an agent. Datalayer has no
+ * Meta app, number or token and is not a Meta Tech Provider: the person
+ * creates the app under their own business portfolio, so that the number,
+ * its webhook, quality and billing stay their own. Whoever installs (the
+ * agent's Ship card, `agent channels whatsapp install`) makes the pending
+ * installation at Datalayer (its one-use bind code), then posts the bind
+ * code, the app's id and secret, a system user token, the webhook verify
+ * token the person chose and, when the token reaches several, the phone
+ * number id to `POST /whatsapp/install`. Only the card's origin may post
+ * from a browser (CORS).
  *
  * The service checks the token with Meta's debug_token, asked with that
  * app's own token: it must be the app's, valid, with both WhatsApp
@@ -55,17 +46,19 @@ import { TEMPLATES, type WindowKeeper } from "./window.js";
  * registered with), the three notice templates created, the installation
  * bound at Datalayer (`<waba_id>:<phone_number_id>`), where deliveries are
  * pushed registered, and the host key, the business token, the PIN, the
- * delivery secret and the app's secret kept encrypted; the app's secret
- * signs the webhooks of the installation's own address. A bind code that is
- * spent or expired stores nothing; a reinstall of the same number replaces
- * the old installation, which ends at Datalayer. The business's support
- * contact and privacy page are kept with the installation.
+ * delivery secret, the app's secret and the verify token kept encrypted.
+ * The answer names the app's webhook address
+ * (`/whatsapp/apps/<app id>/events`) and the fields to subscribe: the
+ * person saves the address in the app with their verify token, which Meta
+ * then verifies against what was kept; the app's secret signs the webhooks
+ * of that address. A bind code that is spent or expired stores nothing; a
+ * reinstall of the same number replaces the old installation, which ends at
+ * Datalayer. The business's support contact and privacy page are kept with
+ * the installation.
  */
 
-/** Where the card posts the app's credentials, and the number is connected. */
+/** Where a brought app's credentials are posted, and the number is connected. */
 export const INSTALL_PATH = "/whatsapp/install";
-/** Where the card gets the app's webhook address and verify token. */
-export const WEBHOOK_ADDRESS_PATH = "/whatsapp/install/webhook";
 /** The most an install request carries. */
 export const INSTALL_BODY_LIMIT = 16 * 1024;
 
@@ -85,20 +78,16 @@ const privacySchema = z
     }
   });
 
-const webhookRequestSchema = z
-  .object({
-    /** A key the card was given before: the same address and verify token again. */
-    key: z.string().regex(WEBHOOK_KEY).optional(),
-  })
-  .strict();
-
 const requestSchema = z
   .object({
     bind_code: z.string().regex(/^[A-Za-z0-9_-]{8,200}$/),
-    /** The key of the webhook address the business put in its app. */
-    webhook_key: z.string().regex(WEBHOOK_KEY),
     app_id: metaId,
     app_secret: z.string().regex(/^[A-Za-z0-9]{16,128}$/),
+    /**
+     * The webhook verify token the person chose: what they type beside the
+     * callback address in the app, and Meta echoes to verify it.
+     */
+    verify_token: z.string().regex(/^[\x21-\x7e]{8,256}$/),
     /** A system user token of the app, with both WhatsApp permissions. */
     token: z.string().regex(/^[A-Za-z0-9_|.-]{20,4096}$/),
     /** Which number, when the token reaches several. */
@@ -120,12 +109,10 @@ const requestSchema = z
   .strict();
 
 export type InstallDependencies = Readonly<{
-  /** The service's public address: where Datalayer pushes deliveries. */
+  /** The service's public address: each app's webhook address, and where Datalayer pushes deliveries. */
   appUrl: string;
   /** Datalayer's web origin: the only one whose card may post. */
   webUrl: string;
-  /** The service's own verify secret: each address's verify token is derived from it. */
-  verifySecret: string;
   store: WhatsAppStore;
   cipher: SecretCipher;
   port: MetaPort;
@@ -160,8 +147,6 @@ export const INSTALL_WORDS = {
     "That phone number id is not one of the WhatsApp business accounts the access token reaches.",
   whichNumber:
     "The access token reaches several numbers, or none: enter the phone number id of the one to connect.",
-  webhookTaken:
-    "That webhook address is already another number's: show a new address on the card, put it in your app, and connect again.",
 } as const;
 
 /** A two-step verification PIN of six digits. */
@@ -237,21 +222,19 @@ export function installRoutes(dependencies: InstallDependencies): Routes {
       request,
       response,
       done.ok ? 200 : 400,
-      done.ok ? { connected: true, name: done.name } : { error: done.error },
+      done.ok
+        ? {
+            // What the person saves in the app's WhatsApp webhook settings,
+            // with the verify token they brought.
+            callback_url: done.callbackUrl,
+            connected: true,
+            fields: [...WEBHOOK_FIELDS],
+            name: done.name,
+          }
+        : { error: done.error },
     );
   return {
-    [`OPTIONS ${WEBHOOK_ADDRESS_PATH}`]: preflight,
     [`OPTIONS ${INSTALL_PATH}`]: preflight,
-    [`POST ${WEBHOOK_ADDRESS_PATH}`]: async (request, response) => {
-      const parsed = await read(request, response, webhookRequestSchema);
-      if (parsed)
-        answer(
-          request,
-          response,
-          200,
-          webhookAddressOf(dependencies, parsed.key ?? newWebhookKey()),
-        );
-    },
     [`POST ${INSTALL_PATH}`]: async (request, response) => {
       const parsed = await read(request, response, requestSchema);
       if (parsed)
@@ -260,30 +243,8 @@ export function installRoutes(dependencies: InstallDependencies): Routes {
   };
 }
 
-/**
- * What the developer puts in the app's WhatsApp webhook settings: the
- * callback address, the verify token Meta must echo, and the fields to
- * subscribe. The key is not kept until a number is connected with it.
- */
-export function webhookAddressOf(
-  dependencies: Pick<InstallDependencies, "appUrl" | "verifySecret">,
-  key: string,
-): {
-  key: string;
-  callback_url: string;
-  verify_token: string;
-  fields: string[];
-} {
-  return {
-    callback_url: `${dependencies.appUrl.replace(/\/+$/, "")}${WEBHOOK_PATH}/${key}`,
-    fields: [...WEBHOOK_FIELDS],
-    key,
-    verify_token: verifyTokenOf(dependencies.verifySecret, key),
-  };
-}
-
 export type InstallOutcome =
-  | Readonly<{ ok: true; name: string; hostUid: string }>
+  | Readonly<{ ok: true; name: string; hostUid: string; callbackUrl: string }>
   | Readonly<{ ok: false; error: string }>;
 
 /** A refused Meta step, logged by its step and Meta's codes: nothing is kept. */
@@ -312,7 +273,7 @@ export async function install(
   dependencies: InstallDependencies,
   request: z.infer<typeof requestSchema>,
 ): Promise<InstallOutcome> {
-  const { port, logger, store } = dependencies;
+  const { port, logger } = dependencies;
   const app = { id: request.app_id, secret: request.app_secret };
   const { token } = request;
   let grant;
@@ -364,18 +325,11 @@ export async function install(
         : INSTALL_WORDS.whichNumber,
       ok: false,
     };
-  // One webhook address, one number.
-  const holder = await store.installationByWebhookKey(request.webhook_key);
-  if (
-    holder &&
-    (holder.wabaId !== found.wabaId || holder.phoneNumberId !== found.number.id)
-  )
-    return { error: INSTALL_WORDS.webhookTaken, ok: false };
   return connect(dependencies, {
     app: {
       appId: request.app_id,
       appSecret: request.app_secret,
-      webhookKey: request.webhook_key,
+      verifyToken: request.verify_token,
     },
     bindCode: request.bind_code,
     number: found.number,
@@ -397,7 +351,7 @@ type Connection = Readonly<{
   pin?: string;
   support: string;
   privacy: string;
-  app: Readonly<{ appId: string; appSecret: string; webhookKey: string }>;
+  app: Readonly<{ appId: string; appSecret: string; verifyToken: string }>;
 }>;
 
 /**
@@ -531,7 +485,10 @@ async function connect(
         app.appSecret,
         installationData("app-secret", wabaId, phoneNumberId),
       ),
-      webhookKey: app.webhookKey,
+      verifyToken: cipher.encrypt(
+        app.verifyToken,
+        installationData("verify-token", wabaId, phoneNumberId),
+      ),
     },
   });
   for (const [template, state] of templates)
@@ -545,5 +502,10 @@ async function connect(
     installation: externalId,
     reason: before ? "reinstalled" : "installed",
   });
-  return { hostUid: bound.hostUid, name, ok: true };
+  return {
+    callbackUrl: eventsUrlOf(dependencies.appUrl, app.appId),
+    hostUid: bound.hostUid,
+    name,
+    ok: true,
+  };
 }

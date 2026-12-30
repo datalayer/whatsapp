@@ -4,22 +4,18 @@ import { SolrWorkQueue } from "../../src/solr/queue.js";
 import type { SolrRecords } from "../../src/solr/records.js";
 import { SolrWhatsAppStore } from "../../src/solr-store.js";
 import { MemoryStore, wamidHash, type WhatsAppStore } from "../../src/store.js";
-import { BODY_LIMIT, verifyTokenOf } from "../../src/verify.js";
-import {
-  webhookRoutes,
-  WEBHOOK_PATH,
-  type WhatsAppJob,
-} from "../../src/webhook.js";
+import { BODY_LIMIT } from "../../src/verify.js";
+import { webhookRoutes, type WhatsAppJob } from "../../src/webhook.js";
 import {
   ALICE,
   ALICE_PHONE,
+  APP_SECRET,
   BUSINESS_PHONE,
   capturingLogger,
   message,
   PHONE_NUMBER_ID,
   serve,
   sign,
-  VERIFY_SECRET,
   WABA,
   webhook,
 } from "../support/meta.js";
@@ -29,17 +25,16 @@ import {
   APP_ID,
   installation,
   testCipher,
-  webhookKeyOf,
+  VERIFY_TOKEN,
 } from "../support/worker.js";
 
-/** The installation's own address, and its verify token. */
-const KEY = webhookKeyOf();
-const ADDRESS = `${WEBHOOK_PATH}/${KEY}`;
-const VERIFY_TOKEN = verifyTokenOf(VERIFY_SECRET, KEY);
+/** The brought app's own address. */
+const ADDRESS = `/whatsapp/apps/${APP_ID}/events`;
 
 /**
- * Meta's webhook on a real socket, at an installation's own address: the
- * endpoint verification, the signature with its app's secret over the raw
+ * Meta's webhook on a real socket, at a brought app's own address: the
+ * endpoint verification with the verify token brought, the signature with
+ * the app's secret over the raw
  * body, the 3 MB cap, each message claimed once by its wamid,
  * statuses kept as each message's furthest, 200 at once, and 500 when
  * nothing could be persisted, so that Meta tries again.
@@ -71,7 +66,6 @@ describe("the webhook on a real socket", () => {
         logger,
         queue,
         store,
-        verifySecret: VERIFY_SECRET,
       }),
     );
     close = served.close;
@@ -105,23 +99,48 @@ describe("the webhook on a real socket", () => {
     expect((await verify("unsubscribe", VERIFY_TOKEN)).status).toBe(403);
     expect((await verify("subscribe", VERIFY_TOKEN, "")).status).toBe(403);
     expect((await fetch(`${url}${ADDRESS}`)).status).toBe(403);
-    // The verify secret itself is no address's verify token.
-    expect((await verify("subscribe", VERIFY_SECRET)).status).toBe(403);
+    // The app's secret is not its verify token.
+    expect((await verify("subscribe", APP_SECRET)).status).toBe(403);
   });
 
-  it("serves no shared address: Datalayer has no Meta app", async () => {
-    const { url } = await endpoint(new RecordingQueue());
+  it("serves no shared address, and refuses an app nobody brought before reading anything", async () => {
+    const queue = new RecordingQueue<WhatsAppJob>();
+    const { url, lines } = await endpoint(queue);
     const body = webhook({ messages: [message("wamid.N1")] });
-    expect((await fetch(`${url}${WEBHOOK_PATH}`)).status).toBe(404);
+    const deliver = (path: string) =>
+      fetch(`${url}${path}`, {
+        body,
+        headers: { "x-hub-signature-256": sign(body) },
+        method: "POST",
+      });
+    for (const path of [
+      "/whatsapp/webhook",
+      "/whatsapp/apps/events",
+      "/whatsapp/apps/2000000000000003/events",
+      "/whatsapp/apps/not-an-app/events",
+    ]) {
+      expect((await fetch(`${url}${path}`)).status).toBe(404);
+      expect((await deliver(path)).status).toBe(404);
+    }
+    expect(queue.items).toEqual([]);
+    expect(lines.join("\n")).toContain("webhook.unknown_app");
+  });
+
+  it("refuses the address of an app whose numbers were all removed", async () => {
+    const queue = new RecordingQueue<WhatsAppJob>();
+    const store = new MemoryStore();
+    const { post, url } = await endpoint(queue, store);
+    await store.removeInstallation(WABA, PHONE_NUMBER_ID, new Date());
+    const body = webhook({ messages: [message("wamid.N2")] });
+    expect((await post(body)).status).toBe(404);
     expect(
       (
-        await fetch(`${url}${WEBHOOK_PATH}`, {
-          body,
-          headers: { "x-hub-signature-256": sign(body) },
-          method: "POST",
-        })
+        await fetch(
+          `${url}${ADDRESS}?hub.mode=subscribe&hub.verify_token=${encodeURIComponent(VERIFY_TOKEN)}&hub.challenge=42`,
+        )
       ).status,
     ).toBe(404);
+    expect(queue.items).toEqual([]);
   });
 
   it("claims a valid message once, without a phone number, and answers 200", async () => {
@@ -360,7 +379,6 @@ describe.runIf(Boolean(solrTestUrl))("the webhook on Solr", () => {
         logger: capturingLogger().logger,
         queue,
         store,
-        verifySecret: VERIFY_SECRET,
       }),
     );
     close = served.close;
