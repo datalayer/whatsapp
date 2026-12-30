@@ -32,7 +32,8 @@
 # 0.1.15: any agent shipped to one group or to any group (agent-runtimes 1.14.20's portable hosts:
 #        resolveApplication, the any-channel deployment, not-shipped-here; a group is the number's channel,
 #        a 1:1 chat direct); a group nobody answers says why once a day; hosts at /agents/hosts.
-VERSION ?= 0.1.15
+# 0.1.16: brought apps only — no verify secret, each app at /whatsapp/apps/<app id>/events with the verify token its person chose.
+VERSION ?= 0.1.16
 REGISTRY ?= $(DATALAYER_DOCKER_REGISTRY)
 EXPORT := $(HOME)/.cache/whatsapp-export-$(shell git rev-parse --short HEAD)
 
