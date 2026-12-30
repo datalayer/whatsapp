@@ -161,6 +161,7 @@ export class FakeMeta implements MetaPort {
     userId: string,
     message: Outgoing,
     recipientType: RecipientType = "individual",
+    pairRetries?: number,
   ): Promise<string> {
     checkLimits(message, recipientType);
     this.#record({
@@ -170,6 +171,7 @@ export class FakeMeta implements MetaPort {
       token,
       userId,
       ...(recipientType === "group" ? { recipientType } : {}),
+      ...(pairRetries !== undefined ? { detail: { pairRetries } } : {}),
     });
     this.#sent += 1;
     return `wamid.sent-${this.#sent}`;

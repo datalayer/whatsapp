@@ -18,6 +18,7 @@ import { installRoutes } from "./install.js";
 import { manageRoutes, ownerCheckOf } from "./manage.js";
 import { HttpMetaPort } from "./meta-port.js";
 import { Metrics, WhatsAppLogger } from "./observability.js";
+import { postRoutes } from "./posts.js";
 import { purgeRemoved, reconcile } from "./removal.js";
 import { createResources, type Job } from "./resources.js";
 import { createHttpServer, type Routes } from "./server.js";
@@ -117,6 +118,15 @@ const routes: Routes =
           deliverySinkOf(store, cipher),
           enqueueDelivery,
         ),
+        // An agent's own posts: asked by Datalayer, answered at once.
+        ...postRoutes({
+          cipher,
+          clock: systemClock,
+          logger,
+          port,
+          store,
+          window,
+        }),
       };
 
 const server = createHttpServer(resources.checks, routes, (error) =>

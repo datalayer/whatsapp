@@ -191,13 +191,28 @@ export class MetaError extends Error {
   get outsideWindow(): boolean {
     return this.code === META_CODES.outsideWindow;
   }
+
+  /** The group is not one of the number's, the number left it, or it is suspended. */
+  get groupGone(): boolean {
+    return (
+      this.code === META_CODES.groupUnknown ||
+      this.code === META_CODES.groupSuspended
+    );
+  }
+
+  /** Too many group operations from this number just now. */
+  get groupRateLimited(): boolean {
+    return this.code === META_CODES.groupRateLimited;
+  }
 }
 
 export interface MetaPort {
   /**
    * Send one message to a person (their BSUID), or to a group (its id, with
    * `recipientType` `group`): the sent message's id. A group takes no
-   * interactive message.
+   * interactive message. A message refused by the pair rate limit is tried
+   * again `pairRetries` times (`PAIR_RETRIES` unless said; 0: never, for a
+   * caller that waits for the answer).
    */
   send(
     token: string,
@@ -205,6 +220,7 @@ export interface MetaPort {
     userId: string,
     message: Outgoing,
     recipientType?: RecipientType,
+    pairRetries?: number,
   ): Promise<string>;
   /** Mark the person's message read, with the typing indicator (25 seconds at most). */
   markRead(token: string, phoneNumberId: string, wamid: string): Promise<void>;
@@ -533,6 +549,7 @@ export class HttpMetaPort implements MetaPort {
     userId: string,
     message: Outgoing,
     recipientType: RecipientType = "individual",
+    pairRetries: number = PAIR_RETRIES,
   ): Promise<string> {
     checkLimits(message, recipientType);
     for (let attempt = 0; ; attempt += 1) {
@@ -549,7 +566,7 @@ export class HttpMetaPort implements MetaPort {
       } catch (error) {
         if (
           !(error instanceof MetaError && error.pairRateLimited) ||
-          attempt >= PAIR_RETRIES
+          attempt >= pairRetries
         )
           throw error;
         this.#options.metrics.count("pair_rate_limited");

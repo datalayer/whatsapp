@@ -16,13 +16,17 @@ export type Route = (
 ) => Promise<void>;
 
 /**
- * Routes by `"<METHOD> <path>"`, the path without its query. A path's last
- * segment may be a parameter (`/datalayer/deliveries/:hostUid`): it matches
- * one non-empty segment, handed to the route as `request.params`.
+ * Routes by `"<METHOD> <path>"`, the path without its query. A segment of a
+ * path may be a parameter (`/datalayer/deliveries/:hostUid`,
+ * `/datalayer/deliveries/:hostUid/post`): it matches one non-empty segment,
+ * handed to the route as `request.params`. A route with no parameter is
+ * taken first.
  */
 export type Routes = Readonly<Record<string, Route>>;
 
-/** The route for a request, and its parameter when the route names one. */
+const PARAMETER = /^[A-Za-z0-9_-]{1,128}$/;
+
+/** The route for a request, and its parameters when the route names any. */
 export function routeOf(
   routes: Routes,
   method: string | undefined,
@@ -30,13 +34,22 @@ export function routeOf(
 ): { route: Route; params?: Record<string, string> } | undefined {
   const exact = routes[`${method} ${path}`];
   if (exact) return { route: exact };
-  const cut = path.lastIndexOf("/");
-  const segment = path.slice(cut + 1);
-  if (cut <= 0 || !/^[A-Za-z0-9_-]{1,128}$/.test(segment)) return undefined;
-  const prefix = `${method} ${path.slice(0, cut)}/:`;
-  for (const [key, route] of Object.entries(routes))
-    if (key.startsWith(prefix) && !key.slice(prefix.length).includes("/"))
-      return { params: { [key.slice(prefix.length)]: segment }, route };
+  const segments = path.split("/");
+  const prefix = `${method} `;
+  for (const [key, route] of Object.entries(routes)) {
+    if (!key.startsWith(prefix) || !key.includes("/:")) continue;
+    const named = key.slice(prefix.length).split("/");
+    if (named.length !== segments.length) continue;
+    const params: Record<string, string> = {};
+    const matches = named.every((name, index) => {
+      const segment = segments[index] ?? "";
+      if (!name.startsWith(":")) return name === segment;
+      if (!PARAMETER.test(segment)) return false;
+      params[name.slice(1)] = segment;
+      return true;
+    });
+    if (matches) return { params, route };
+  }
   return undefined;
 }
 

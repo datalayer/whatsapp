@@ -349,6 +349,12 @@ export function mentions(
   );
 }
 
+/** Whether a message's sender is the business number itself, by its display number. */
+export function ownMessage(from?: string, displayNumber?: string): boolean {
+  const own = (displayNumber ?? "").replace(/\D/g, "");
+  return own.length >= 6 && (from ?? "").replace(/\D/g, "") === own;
+}
+
 function messageJob(
   wabaId: string,
   phoneNumberId: string,
@@ -452,6 +458,13 @@ export function normalize(body: unknown, appId: string): Normalized {
         const value = messagesValueSchema.parse(change.value);
         const phoneNumberId = value.metadata.phone_number_id;
         for (const message of value.messages ?? []) {
+          // The number's own words (an agent's post, an answer) never start
+          // a turn: Meta reports them as statuses; one sent back as a
+          // message, by the number itself, is set aside.
+          if (ownMessage(message.from, value.metadata.display_phone_number)) {
+            out.ignored.push("own_message");
+            continue;
+          }
           const job = messageJob(
             wabaId,
             phoneNumberId,
