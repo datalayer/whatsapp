@@ -25,7 +25,10 @@ export function allowancesOf(self: HostSelf): Allowance[] {
 }
 
 /** A deployment's application name, as the installation allows it. */
-export function applicationName(self: HostSelf, uid: string | undefined): string {
+export function applicationName(
+  self: HostSelf,
+  uid: string | undefined,
+): string {
   return (
     (uid && self.deployments.find((one) => one.uid === uid)?.agentspecName) ||
     "The application"

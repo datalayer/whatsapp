@@ -161,7 +161,9 @@ describe.each(storeCases("commands"))("the words on $name", ({ store }) => {
     const { hosts, run } = await setup("linked");
     hosts.self_ = {
       ...hosts.self_,
-      deployments: [{ agentspecName: "Help Desk", alwaysOn: true, uid: "dep-desk" }],
+      deployments: [
+        { agentspecName: "Help Desk", alwaysOn: true, uid: "dep-desk" },
+      ],
     };
     expect(textOf(await run("app"))).toBe(
       "Only Help Desk answers on this number.",
