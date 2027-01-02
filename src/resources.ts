@@ -9,6 +9,7 @@ import {
 
 import type { Config } from "./config.js";
 import type { DeliveryQueueJob } from "./deliveries.js";
+import { placementOf } from "./placement.js";
 import { SolrClient } from "./solr/client.js";
 import { SolrWorkQueue } from "./solr/queue.js";
 import { SolrQuotaStore } from "./solr/quotas.js";
@@ -21,12 +22,6 @@ export type Job = WhatsAppJob | DeliveryQueueJob;
 
 export type Resources = Readonly<{
   queue: WorkQueue<Job>;
-  /**
-   * The queues the worker works, each one job at a time over the same
-   * collection (a job claimed by its `_version_`): a word such as `stop` is
-   * worked while its chat's turn runs. In memory, the one queue.
-   */
-  workers: readonly WorkQueue<Job>[];
   store: WhatsAppStore;
   quotas: QuotaStore;
   cipher: SecretCipher;
@@ -59,7 +54,6 @@ export function createResources(config: Config): Resources {
       quotas: new MemoryQuotaStore(),
       start: async () => {},
       store: new MemoryStore(),
-      workers: [queue],
     };
   }
   const client = new SolrClient({
@@ -69,26 +63,21 @@ export function createResources(config: Config): Resources {
     username: required(config.DATALAYER_SOLR_USERNAME),
   });
   const records = new SolrRecords(client);
-  const queue = new SolrWorkQueue<Job>(records);
-  const workers = Array.from(
-    { length: config.DATALAYER_WHATSAPP_WORKERS },
-    () => new SolrWorkQueue<Job>(records),
-  );
+  const queue = new SolrWorkQueue<Job>(records, {
+    placementOf,
+    turns: config.DATALAYER_WHATSAPP_WORKER_TURNS,
+  });
   return {
     checks: {
       queue: () => queue.ready(),
       solr: () => client.ready(),
     },
     cipher,
-    close: async () => {
-      await queue.stop();
-      for (const worker of workers) await worker.stop();
-    },
+    close: () => queue.stop(),
     queue,
     quotas: new SolrQuotaStore(records),
     start: () => records.init(),
     store: new SolrWhatsAppStore(records),
-    workers,
   };
 }
 

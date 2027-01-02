@@ -87,17 +87,19 @@ describe.each(storeCases("deliveries"))("deliveries on $name", ({ store }) => {
     const h = harness(store());
     await ready(h);
     const queued: unknown[] = [];
+    // A secret kept without its key is taken until the shared one ends.
+    const now = SHARED_SECRET_DELIVERIES_UNTIL - 60;
     const served = await serve({
       [`POST ${DELIVERY_ROUTE}`]: deliveryRoute(
         deliverySinkOf(h.store, h.cipher),
         async (one) => {
           queued.push(one);
         },
+        () => now,
       ),
     });
     close = served.close;
     const body = JSON.stringify(requested("ap-1"));
-    const now = Math.floor(Date.now() / 1000);
     const push = (signature: string) =>
       fetch(`${served.url}/datalayer/deliveries/host-${PHONE_NUMBER_ID}`, {
         body,

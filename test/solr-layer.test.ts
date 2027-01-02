@@ -74,9 +74,50 @@ describe.skipIf(!solrTestUrl)("the Solr layer, against a real Solr", () => {
     expect(await quotas.quotaUsed("application:x", "2026-11-13T10")).toBe(2);
   }, 60_000);
 
+  it("works jobs side by side on two workers: a short one past a full load of turns, one order at a time", async () => {
+    const records = await testCollection("test_whatsapp_layer_lanes");
+    type Item = Readonly<{ name: string; order?: string; short?: boolean }>;
+    const [one, two] = [1, 2].map(
+      () =>
+        new SolrWorkQueue<Item>(records, {
+          placementOf: ({ order, short }) => ({
+            lane: short ? "short" : "turn",
+            order,
+          }),
+          pollMs: 20,
+          turns: 2,
+        }),
+    ) as [SolrWorkQueue<Item>, SolrWorkQueue<Item>];
+    const names = ["m0", "m1", "m2", "m3", "m4"];
+    for (const name of names) await one.enqueue({ name, order: "thread" });
+    for (let n = 0; n < 6; n += 1) await one.enqueue({ name: `t${n}` });
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => (open = resolve));
+    const seen: string[] = [];
+    const work = async ({ name }: Item) => {
+      seen.push(name);
+      if (name !== "approval") await gate;
+    };
+    one.start(work);
+    two.start(work);
+    // Both workers full: the conversation's first message and three others.
+    await expect.poll(() => seen.length, { timeout: 10_000 }).toBe(4);
+    await one.enqueue({ name: "approval", order: "approval", short: true });
+    await expect.poll(() => seen, { timeout: 10_000 }).toContain("approval");
+    expect(seen).toHaveLength(5);
+    open();
+    await expect.poll(() => records.count("job"), { timeout: 20_000 }).toBe(0);
+    await Promise.all([one.stop(), two.stop()]);
+    expect(seen.filter((name) => name.startsWith("m"))).toEqual(names);
+    expect(new Set(seen).size).toBe(seen.length);
+  }, 60_000);
+
   it("works a job once, retries, dead-letters and replays it", async () => {
     const records = await testCollection("test_whatsapp_layer_queue");
-    const queue = new SolrWorkQueue<{ prompt: string }>(records, 20, 1_000);
+    const queue = new SolrWorkQueue<{ prompt: string }>(records, {
+      leaseRenewMs: 1_000,
+      pollMs: 20,
+    });
     expect(await queue.enqueue({ prompt: "a" }, "e1")).toBe(true);
     expect(await queue.enqueue({ prompt: "a" }, "e1")).toBe(false);
     const seen: string[] = [];
@@ -87,7 +128,10 @@ describe.skipIf(!solrTestUrl)("the Solr layer, against a real Solr", () => {
     await queue.stop();
     expect(await records.count("job")).toBe(0);
 
-    const failing = new SolrWorkQueue<{ prompt: string }>(records, 20, 1_000);
+    const failing = new SolrWorkQueue<{ prompt: string }>(records, {
+      leaseRenewMs: 1_000,
+      pollMs: 20,
+    });
     await failing.enqueue({ prompt: "b" });
     let tries = 0;
     failing.start(async () => {

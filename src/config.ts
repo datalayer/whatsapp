@@ -61,15 +61,16 @@ const schema = z
     /** How often the worker reads the outbox of every number (0: never). */
     DATALAYER_DELIVERY_POLL_SECONDS: z.coerce.number().int().min(0).default(30),
     /**
-     * How many jobs the worker works at once (Solr): a `stop` is worked
-     * while its chat's turn runs.
+     * Turns one worker answers at once (Solr). Deliveries (an approval asked
+     * or decided), words such as `stop`, and buttons have places of their
+     * own beside them.
      */
-    DATALAYER_WHATSAPP_WORKERS: z.coerce
+    DATALAYER_WHATSAPP_WORKER_TURNS: z.coerce
       .number()
       .int()
-      .min(2)
-      .max(32)
-      .default(4),
+      .min(1)
+      .max(64)
+      .default(16),
   })
   .superRefine((value, context) => {
     const why =

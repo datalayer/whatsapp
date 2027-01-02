@@ -34,7 +34,9 @@
 #        a 1:1 chat direct); a group nobody answers says why once a day; hosts at /agents/hosts.
 # 0.1.16: brought apps only — no verify secret, each app at /whatsapp/apps/<app id>/events with the verify token its person chose; a sentence names the number that says it
 #        (agent-runtimes 1.14.26: quotaWords and renderApproval take the host's name for its app).
-VERSION ?= 0.1.16
+# 0.1.17: many jobs side by side — DATALAYER_WHATSAPP_WORKER_TURNS (16) replaces DATALAYER_WHATSAPP_WORKERS; deliveries,
+# words and buttons in places of their own, a chat's questions in order.
+VERSION ?= 0.1.17
 REGISTRY ?= $(DATALAYER_DOCKER_REGISTRY)
 EXPORT := $(HOME)/.cache/whatsapp-export-$(shell git rev-parse --short HEAD)
 

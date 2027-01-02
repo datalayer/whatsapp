@@ -138,6 +138,19 @@ export class SolrClient {
     return answer.doc ?? undefined;
   }
 
+  /** The documents there are among these ids, as they are now, in one request. */
+  async getAll(ids: readonly string[]): Promise<SolrDoc[]> {
+    const params = new URLSearchParams({
+      fl: "*,_version_",
+      ids: ids.join(","),
+      wt: "json",
+    });
+    const answer = (await this.#request("get", params)) as {
+      response: { docs: SolrDoc[] };
+    };
+    return answer.response.docs;
+  }
+
   /**
    * Write documents, whole or as atomic updates. A `_version_` on one makes
    * the write conditional: `-1` "must not exist", a positive one "must still

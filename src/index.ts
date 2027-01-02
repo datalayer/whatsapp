@@ -187,7 +187,7 @@ if (role === "worker" || role === "all") {
     webUrl: config.DATALAYER_WEB_URL,
     window,
   });
-  for (const one of resources.workers) one.start((job) => worker.handle(job));
+  queue.start((job) => worker.handle(job));
   // The outbox: what a push missed, or every delivery when none is registered.
   const poller = new DeliveryPoller(
     deliverySinkOf(store, cipher),

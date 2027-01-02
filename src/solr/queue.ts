@@ -1,4 +1,9 @@
-import type { WorkQueue } from "@datalayer/agent-runtimes/lib/portable/hosts";
+import { createHash, randomUUID } from "node:crypto";
+
+import type {
+  DeliveryJob,
+  WorkQueue,
+} from "@datalayer/agent-runtimes/lib/portable/hosts";
 
 import {
   SolrConflict,
@@ -12,25 +17,96 @@ import { documentOf, lockKey, type SolrRecords } from "./records.js";
 /**
  * The durable work queue in the service's Solr collection: a job is a
  * document (`type_s:job`), claimed by one worker with optimistic concurrency
- * on its `_version_` (what `FOR UPDATE SKIP LOCKED` was: two workers never
- * both win a job), its lease renewed while worked, retried with backoff,
- * dead after five attempts and taken back when its worker stopped renewing
- * for five minutes. An ingress claim (`type_s:claim`, `ingress:<key>`) keeps
- * a host event from being enqueued twice: claim and job are written under
- * the claim's lock, the job first, so a failure between the two can enqueue
- * a job twice (the turn's own claim answers the second) but never lose one.
+ * on its `_version_` (two workers never both win a job), its lease renewed
+ * while worked, retried with backoff, dead after five attempts and taken
+ * back when its worker stopped renewing. An ingress claim (`type_s:claim`,
+ * `ingress:<key>`) keeps a host event from being enqueued twice: claim and
+ * job are written under the claim's lock, the job first, so a failure
+ * between the two can enqueue a job twice (the turn's own claim answers the
+ * second) but never lose one.
+ *
+ * A worker works many jobs side by side. Each job has a lane: turns, which
+ * mostly wait (on a model, a tool, a person's approval), take at most
+ * `turns` places; everything else (a delivery, a button, a page) has `SHORTS`
+ * places of its own, so no number of turns holds it up. Jobs that name the
+ * same order (one conversation, one approval) are worked one at a time, as
+ * they were enqueued, whichever workers take them: the oldest not finished
+ * holds back the others, also while it waits to be tried again. One loop
+ * claims for every free place, several jobs in one write.
  */
 
 const JOB = "job";
 export const CLAIM = "claim";
 const ATTEMPTS = 5;
-const LEASE_EXPIRES_MS = 5 * 60_000;
+/** The places of the jobs that are no turns. */
+export const SHORTS = 8;
+/** Jobs looked at in one claim: those being worked, then the oldest ready. */
+const PAGE = 200;
+const RECLAIM_EVERY_MS = 30_000;
 
-type Job<T> = Readonly<{
+/** Where a job is worked, and after which others. */
+export type Placement = Readonly<{
+  lane: "turn" | "short";
+  /** Jobs of one order are worked one at a time, as enqueued; without one, a job waits for none. */
+  order?: string;
+}>;
+
+export type QueueOptions<T> = Readonly<{
+  /** Without it, every job is a turn that waits for no other. */
+  placementOf?: (item: T) => Placement;
+  /** Turns worked at once by this worker. */
+  turns?: number;
+  pollMs?: number;
+  leaseRenewMs?: number;
+  /**
+   * How long a job is held after its last renewal. Longer than the five
+   * minutes a turn's own claim lasts after its last sign of life (given each
+   * minute): the worker that takes the job back then finds the turn free,
+   * never "still being answered", which would drop it.
+   */
+  leaseMs?: number;
+  /** How long `stop` waits for the running jobs: under the pod's 60 seconds of grace. */
+  stopMs?: number;
+}>;
+
+/**
+ * Thrown by a handler whose job cannot be done yet, though nothing failed:
+ * the job is put back for `afterMs`, no attempt counted.
+ */
+export class NotYet extends Error {
+  constructor(
+    message: string,
+    readonly afterMs = 2_000,
+  ) {
+    super(message);
+    this.name = "NotYet";
+  }
+}
+
+/** A delivery never waits for a turn: only for an earlier one on the same approval, or session. */
+export function deliveryPlacement({
+  delivery,
+  hostUid,
+}: DeliveryJob): Placement {
+  const about =
+    delivery.event === "turn.completed"
+      ? `session:${delivery.payload.session_uid}`
+      : `approval:${delivery.payload.approval_id}`;
+  return { lane: "short", order: `${hostUid}:${about}` };
+}
+
+type Job = Readonly<{
   attempts: number;
-  doc: SolrDoc;
-  payload: T;
-  uid: string;
+  id: string;
+  payload: string;
+  /** This claim's mark on the job: a job taken back carries another. */
+  token: string;
+}>;
+
+type Running = Readonly<{
+  done: Promise<void>;
+  lane: Placement["lane"];
+  order: string;
 }>;
 
 export type DeadJob = Readonly<{
@@ -42,16 +118,29 @@ export type DeadJob = Readonly<{
 }>;
 
 export class SolrWorkQueue<T> implements WorkQueue<T> {
+  readonly options: Required<QueueOptions<T>>;
   #handler?: (item: T) => Promise<void>;
   #loop?: Promise<void>;
   #stopping = false;
+  /** The jobs this worker works now, by document id. */
+  readonly #running = new Map<string, Running>();
+  #nudged = false;
+  #wake?: () => void;
 
   constructor(
     readonly records: SolrRecords,
-    readonly pollIntervalMs = 500,
-    /** Well within the five minutes after which a job is taken back. */
-    readonly leaseRenewMs = 60_000,
-  ) {}
+    options: QueueOptions<T> = {},
+  ) {
+    this.options = {
+      leaseMs: 7 * 60_000,
+      leaseRenewMs: 60_000,
+      placementOf: () => ({ lane: "turn" }),
+      pollMs: 500,
+      stopMs: 50_000,
+      turns: 16,
+      ...options,
+    };
+  }
 
   async enqueue(item: T, idempotencyKey?: string): Promise<boolean> {
     if (!idempotencyKey) {
@@ -135,24 +224,44 @@ export class SolrWorkQueue<T> implements WorkQueue<T> {
     this.#loop = this.#run();
   }
 
+  /**
+   * Claims nothing more, then waits for the running jobs, at most `stopMs`.
+   * A job not finished by then keeps its lease until this process ends; it
+   * is then taken back by another worker.
+   */
   async stop(): Promise<void> {
     this.#stopping = true;
+    this.#nudge();
     await this.#loop;
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      Promise.all([...this.#running.values()].map((one) => one.done)),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, this.options.stopMs);
+      }),
+    ]);
+    clearTimeout(timer);
     this.#loop = undefined;
-    this.#handler = undefined;
   }
 
   async #add(item: T): Promise<void> {
     const now = new Date();
+    const { lane, order } = this.options.placementOf(item);
     await this.records.client.add([
       documentOf(JOB, null, {
         attempts_i: 0,
         available_dt: now,
         kind_s: kindOf(item),
+        lane_s: lane,
+        // Its hash: who talks with whom is in the payload only.
+        order_s: order
+          ? createHash("sha256").update(order).digest("hex").slice(0, 32)
+          : undefined,
         payload_stored: JSON.stringify(item),
         state_s: "ready",
       }),
     ]);
+    this.#nudge();
   }
 
   async #deadDoc(uid: string): Promise<SolrDoc | undefined> {
@@ -165,103 +274,178 @@ export class SolrWorkQueue<T> implements WorkQueue<T> {
   }
 
   async #run(): Promise<void> {
-    let lastReclaim = 0;
+    let reclaimAt = 0;
     while (!this.#stopping) {
-      let job: Job<T> | undefined;
+      let claimed = 0;
       try {
-        if (Date.now() - lastReclaim > 30_000) {
+        if (Date.now() >= reclaimAt) {
           await this.#reclaimAbandoned();
-          lastReclaim = Date.now();
+          reclaimAt = Date.now() + RECLAIM_EVERY_MS;
         }
-        job = await this.#claim();
+        claimed = await this.#claim();
       } catch {
-        job = undefined; // Solr away: poll again
+        // Solr away: poll again
       }
-      if (!job) {
-        await delay(this.pollIntervalMs);
-        continue;
-      }
-      const claimed = job;
-      const lease = setInterval(() => {
-        void this.#renew(claimed.doc.id).catch(() => undefined); // the next renewal, or the reclaim, decides
-      }, this.leaseRenewMs);
-      lease.unref();
-      try {
-        await this.#handler?.(claimed.payload);
-        await this.records.client.deleteIds([claimed.doc.id]);
-      } catch (error) {
-        await this.#fail(claimed, error).catch(() => undefined); // its lease runs out: taken back
-      } finally {
-        clearInterval(lease);
-      }
+      if (claimed === 0) await this.#idle();
     }
   }
 
-  async #claim(): Promise<Job<T> | undefined> {
+  /** Look again now: a job was added here, a place freed, or the worker stops. */
+  #nudge(): void {
+    this.#nudged = true;
+    this.#wake?.();
+  }
+
+  /** Until the next poll, or a nudge (one given since the last wait counts). */
+  async #idle(): Promise<void> {
+    if (!this.#nudged)
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, this.options.pollMs);
+        this.#wake = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+      });
+    this.#nudged = false;
+    this.#wake = undefined;
+  }
+
+  /** Claim and start a job for each free place that has one: how many. */
+  async #claim(): Promise<number> {
+    const running = [...this.#running.values()];
+    const room = { short: SHORTS, turn: this.options.turns };
+    for (const one of running) room[one.lane] -= 1;
+    if (room.short <= 0 && room.turn <= 0) return 0;
+    const orders = new Set(running.map((one) => one.order).filter(Boolean));
+    // A full lane's jobs, and those waiting for a job worked here, are not
+    // read: however many wait, they never hide one that can start.
     const { docs } = await this.records.client.search({
+      fl: "id,state_s,lane_s,order_s,available_dt,attempts_i,_version_",
       fq: [
         term("type_s", JOB),
-        term("state_s", "ready"),
-        "available_dt:[* TO NOW]",
+        "state_s:(processing OR ready)",
+        ...(["short", "turn"] as const)
+          .filter((lane) => room[lane] <= 0)
+          .map((lane) => `-(+state_s:ready +lane_s:${lane})`),
+        ...(orders.size ? [`-order_s:(${[...orders].join(" OR ")})`] : []),
       ],
-      rows: 10,
-      sort: "uid asc",
+      rows: PAGE,
+      // Those being worked first ("processing" before "ready"): they hold
+      // back the later jobs of their order, whichever worker has them.
+      sort: "state_s asc, uid asc",
     });
+    const now = Date.now();
+    const wanted: SolrDoc[] = [];
     for (const doc of docs) {
-      const attempts = Number(doc.attempts_i ?? 0) + 1;
-      try {
-        await this.records.client.add([
-          {
-            _version_: doc._version_,
-            attempts_i: { set: attempts },
-            id: doc.id,
-            locked_dt: { set: solrDate(Date.now()) },
-            state_s: { set: "processing" },
-          },
-        ]);
-      } catch (error) {
-        if (error instanceof SolrConflict) continue; // another worker's
-        throw error;
-      }
-      return {
-        attempts,
-        doc,
-        payload: JSON.parse(textOf(doc.payload_stored)) as T,
-        uid: textOf(doc.uid),
-      };
+      const order = textOf(doc.order_s);
+      if (order && orders.has(order)) continue;
+      if (order) orders.add(order);
+      if (
+        doc.state_s !== "ready" ||
+        this.#running.has(doc.id) ||
+        Date.parse(textOf(doc.available_dt)) > now
+      )
+        continue;
+      const lane = laneOf(doc);
+      if (room[lane] <= 0) continue;
+      room[lane] -= 1;
+      wanted.push(doc);
     }
-    return undefined;
+    if (wanted.length === 0 || this.#stopping) return 0;
+    const token = randomUUID();
+    let failure: Error | undefined;
+    try {
+      await this.records.client.add(
+        wanted.map((doc) => ({
+          _version_: doc._version_,
+          attempts_i: { set: Number(doc.attempts_i ?? 0) + 1 },
+          id: doc.id,
+          locked_dt: { set: solrDate(now) },
+          state_s: { set: "processing" },
+          worker_s: { set: token },
+        })),
+      );
+    } catch (error) {
+      failure = error as Error; // another worker won one of them: some may be ours still
+    }
+    // Ours are those that carry our token, whatever the write answered.
+    const ours = (
+      await this.records.client.getAll(wanted.map((doc) => doc.id))
+    ).filter((doc) => doc.worker_s === token);
+    for (const doc of ours) this.#start(doc, token);
+    if (failure && !(failure instanceof SolrConflict)) throw failure;
+    return ours.length;
   }
 
-  async #renew(id: string): Promise<void> {
-    const doc = await this.records.client.get(id);
-    if (doc?.state_s !== "processing") return;
+  #start(doc: SolrDoc, token: string): void {
+    const job: Job = {
+      attempts: Number(doc.attempts_i),
+      id: doc.id,
+      payload: textOf(doc.payload_stored),
+      token,
+    };
+    this.#running.set(job.id, {
+      done: this.#work(job).finally(() => {
+        this.#running.delete(job.id);
+        this.#nudge();
+      }),
+      lane: laneOf(doc),
+      order: textOf(doc.order_s),
+    });
+  }
+
+  /** One job, its lease renewed while it runs; it never rejects. */
+  async #work(job: Job): Promise<void> {
+    const lease = setInterval(() => {
+      void this.#renew(job).catch(() => undefined); // the next renewal, or the reclaim, decides
+    }, this.options.leaseRenewMs);
+    lease.unref();
+    try {
+      await this.#handler?.(JSON.parse(job.payload) as T);
+      await this.records.client.deleteIds([job.id]);
+    } catch (error) {
+      await this.#fail(job, error).catch(() => undefined); // its lease runs out: taken back
+    } finally {
+      clearInterval(lease);
+    }
+  }
+
+  /** The job's document while it is this claim's: not once it was taken back. */
+  async #held(job: Job): Promise<SolrDoc | undefined> {
+    const doc = await this.records.client.get(job.id);
+    return doc?.state_s === "processing" && doc.worker_s === job.token
+      ? doc
+      : undefined;
+  }
+
+  async #renew(job: Job): Promise<void> {
+    const doc = await this.#held(job);
+    if (!doc) return;
     await this.records.client.add([
       {
         _version_: doc._version_,
-        id,
+        id: job.id,
         locked_dt: { set: solrDate(Date.now()) },
       },
     ]);
   }
 
-  async #fail(job: Job<T>, error: unknown): Promise<void> {
+  async #fail(job: Job, error: unknown): Promise<void> {
     const message = (
       error instanceof Error ? error.message : "Unknown worker failure"
     ).slice(0, 2_000);
-    const doc = await this.records.client.get(job.doc.id);
-    if (doc?.state_s !== "processing") return;
-    const dead = job.attempts >= ATTEMPTS;
+    const doc = await this.#held(job);
+    if (!doc) return;
+    const later = error instanceof NotYet;
+    const dead = !later && job.attempts >= ATTEMPTS;
+    const wait = later
+      ? error.afterMs
+      : Math.min(300, 2 ** job.attempts) * 1_000;
     await this.records.client.add([
       {
         _version_: doc._version_,
-        available_dt: dead
-          ? undefined
-          : {
-              set: solrDate(
-                Date.now() + Math.min(300, 2 ** job.attempts) * 1_000,
-              ),
-            },
+        attempts_i: later ? { set: job.attempts - 1 } : undefined,
+        available_dt: dead ? undefined : { set: solrDate(Date.now() + wait) },
         id: doc.id,
         last_error_stored: { set: message },
         locked_dt: { set: null },
@@ -275,7 +459,7 @@ export class SolrWorkQueue<T> implements WorkQueue<T> {
       fq: [
         term("type_s", JOB),
         term("state_s", "processing"),
-        `locked_dt:[* TO ${solrDate(Date.now() - LEASE_EXPIRES_MS)}]`,
+        `locked_dt:[* TO ${solrDate(Date.now() - this.options.leaseMs)}]`,
       ],
       rows: 50,
     });
@@ -306,5 +490,6 @@ function kindOf(item: unknown): string {
   return "other";
 }
 
-const delay = async (milliseconds: number): Promise<void> =>
-  new Promise((resolve) => setTimeout(resolve, milliseconds));
+/** A job's lane, as it was enqueued: one without a lane is a turn. */
+const laneOf = (doc: SolrDoc): Placement["lane"] =>
+  doc.lane_s === "short" ? "short" : "turn";

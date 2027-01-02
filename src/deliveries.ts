@@ -16,8 +16,10 @@ import type { AsPerson, Person } from "./as-person.js";
 import { targetSchema } from "./domain.js";
 import { decidedWords } from "./render.js";
 import { holdRef, PART_SPACING_MS, type Speaker } from "./speaker.js";
+import { NotYet } from "./solr/queue.js";
 import {
   installationData,
+  type Chat,
   type ChatKey,
   type Installation,
   type WhatsAppStore,
@@ -283,6 +285,7 @@ export class DeliveryHandler {
         const kept = await this.deps.store.chat(chat);
         // Shown as it streamed, or by an earlier delivery: nothing more.
         if (kept?.unshownSessionUid !== session) return;
+        this.#leaveToItsWorker(kept);
         const appName = await this.appName(person);
         await this.deps.speaker.reach(
           installation,
@@ -294,6 +297,12 @@ export class DeliveryHandler {
         return;
       }
     }
+  }
+
+  /** A chat whose turn still runs: its own worker shows the answer, or this is looked at again. */
+  #leaveToItsWorker(chat: Chat): void {
+    if (chat.turn && chat.turn.until.getTime() > this.deps.clock.now())
+      throw new NotYet("The turn's own worker still shows its answer.");
   }
 
   /** A group turn's answer the worker did not show: shown once in the group. */
@@ -309,6 +318,7 @@ export class DeliveryHandler {
     };
     const kept = await this.deps.store.chat(chat);
     if (kept?.unshownSessionUid !== sessionUid || !this.groups) return;
+    this.#leaveToItsWorker(kept);
     const text = await this.deps.asPerson.lastAnswer(person, sessionUid);
     const messages = await this.deps.speaker.answer(
       installation,

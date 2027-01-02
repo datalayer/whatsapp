@@ -277,6 +277,7 @@ export class GroupConversations {
       if (claim.owner.startsWith(`${owner.split(":")[0]}:`)) return;
       return sayHere([{ text: GROUP_WORDS.busy, type: "text" }]);
     }
+    const release = this.worker.holding(chat, owner);
     try {
       const refused = await this.worker.charge(
         job,
@@ -333,7 +334,6 @@ export class GroupConversations {
       await store.setTurnSession(chat, owner, sessionId, turn.applicationId);
       const state = new TurnState();
       let secret = false;
-      let lastRenew = clock.now();
       const signIns = new Set<string>();
       for await (const event of stream.updates) {
         state.apply(event);
@@ -351,14 +351,6 @@ export class GroupConversations {
           );
         }
         if (state.ended) break;
-        if (clock.now() - lastRenew >= 60 * 1000) {
-          lastRenew = clock.now();
-          await store.renewTurn(
-            chat,
-            owner,
-            new Date(lastRenew + 5 * 60 * 1000),
-          );
-        }
       }
       if (!state.ended)
         state.apply({ kind: "error", message: WORDS.endedEarly });
@@ -394,7 +386,7 @@ export class GroupConversations {
         },
       );
     } finally {
-      await store.releaseTurn(chat, owner);
+      await release();
     }
   }
 

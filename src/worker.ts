@@ -637,6 +637,7 @@ export class Worker {
       if (claim.owner.startsWith(`${owner.split(":")[0]}:`)) return;
       return say([text(WORDS.busy)]);
     }
+    const release = this.holding(chat, owner);
     try {
       const refused = await this.charge(
         job,
@@ -665,8 +666,26 @@ export class Worker {
         prompt: asked,
       });
     } finally {
-      await store.releaseTurn(chat, owner);
+      await release();
     }
+  }
+
+  /**
+   * Hold a chat's claimed turn while it runs, its claim renewed also while
+   * the stream says nothing (an approval waited for): answers what lets go.
+   */
+  holding(chat: ChatKey, owner: string): () => Promise<void> {
+    const { store, clock, logger } = this.deps;
+    const renewal = setInterval(() => {
+      store
+        .renewTurn(chat, owner, new Date(clock.now() + TURN_LEASE_MS))
+        .catch((error: unknown) => logger.warn("turn.not_renewed", { error }));
+    }, TURN_RENEW_MS);
+    renewal.unref();
+    return () => {
+      clearInterval(renewal);
+      return store.releaseTurn(chat, owner);
+    };
   }
 
   /**
@@ -793,7 +812,6 @@ export class Worker {
     let secret = false;
     let reacted = false;
     let lastProgress: number | undefined;
-    let lastRenew = started;
     const signIns = new Set<string>();
     for await (const event of stream.updates) {
       state.apply(event);
@@ -807,10 +825,6 @@ export class Worker {
       }
       if (state.ended) break;
       const now = clock.now();
-      if (now - lastRenew >= TURN_RENEW_MS) {
-        await store.renewTurn(chat, turn.owner, new Date(now + TURN_LEASE_MS));
-        lastRenew = now;
-      }
       if (!reacted && now - started >= TYPING_MS) {
         reacted = true;
         await this.speaker.react(installation, job.userId, job.wamid, WAITING);
