@@ -430,18 +430,16 @@ export function revisionOf(
     : undefined;
 }
 
-/** The card's age, in its footer. */
-function ageOf(presentation: ApprovalPresentation, now: number): string {
-  const created = presentation.created_at
-    ? Date.parse(presentation.created_at)
-    : Number.NaN;
-  if (!Number.isFinite(created)) return "Waiting for your decision";
-  const minutes = Math.max(0, Math.round((now - created) / 60_000));
+/** How long the card still waits, in its footer. */
+function untilOf(presentation: ApprovalPresentation, now: number): string {
+  const expires = Date.parse(presentation.expires_at ?? "");
+  if (!Number.isFinite(expires)) return "Waiting for your decision";
+  const minutes = Math.round((expires - now) / 60_000);
   return minutes < 1
-    ? "Asked just now"
+    ? "Expires in less than a minute"
     : minutes < 60
-      ? `Asked ${minutes} min ago`
-      : `Asked ${Math.round(minutes / 60)} h ago`;
+      ? `Expires in ${minutes} min`
+      : `Expires in ${Math.round(minutes / 60)} h`;
 }
 
 /** The card's words: the application, the action, every material value whole. */
@@ -484,7 +482,7 @@ export function approvalCard(
   }>,
 ): Promise<{ message: Outgoing; decidable: boolean }> {
   const body = cardBody(presentation, input.appName);
-  const footer = ageOf(presentation, input.now);
+  const footer = untilOf(presentation, input.now);
   const decidable =
     hostMayDecide(presentation) &&
     renderApproval(presentation, SELF).complete &&

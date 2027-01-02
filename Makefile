@@ -36,7 +36,7 @@
 #        (agent-runtimes 1.14.26: quotaWords and renderApproval take the host's name for its app).
 # 0.1.17: many jobs side by side — DATALAYER_WHATSAPP_WORKER_TURNS (16) replaces DATALAYER_WHATSAPP_WORKERS; deliveries,
 # words and buttons in places of their own, a chat's questions in order.
-VERSION ?= 0.1.17
+VERSION ?= 0.1.18
 REGISTRY ?= $(DATALAYER_DOCKER_REGISTRY)
 EXPORT := $(HOME)/.cache/whatsapp-export-$(shell git rev-parse --short HEAD)
 

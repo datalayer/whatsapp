@@ -152,7 +152,8 @@ describe("the approval card", () => {
   const review = async () => "https://datalayer.ai/hosts/open?code=dlho_x";
 
   it("offers Approve, Reject and Show more for mail it shows whole, within 1,024 characters", async () => {
-    const card = await approvalCard(mailPresentation(), {
+    const expires_at = "2026-10-22T12:05:00Z";
+    const card = await approvalCard(mailPresentation({ expires_at }), {
       appName: "Help Desk",
       now: Date.parse("2026-10-22T12:00:00Z"),
       reviewUrl: review,
@@ -171,7 +172,7 @@ describe("the approval card", () => {
         { id: "ap:reject:ap-1", title: "Reject" },
         { id: "ap:more:ap-1", title: "Show more" },
       ],
-      footer: "Asked 2 min ago",
+      footer: "Expires in 5 min",
       type: "buttons",
     });
     checkLimits(card.message);
